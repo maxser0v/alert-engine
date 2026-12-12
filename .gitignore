@@ -1,0 +1,7 @@
+/data/
+/alertengine
+*.db
+*.db-wal
+*.db-shm
+.env
+state.json
