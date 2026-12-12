@@ -10,7 +10,7 @@ watches the live stream and daily data and records each firing exactly once, inc
 
 ```bash
 export TWELVEDATA_API_KEY=...   # live stream, warm-up, daily data
-export EVAL_TOKEN=...           # bearer token for POST /eval/ticks
+# POST /eval/ticks requires "Authorization: Bearer <token>"; any token is accepted unless EVAL_TOKEN is set
 go run . serve                  # :8080, database in data/alerts.db
 ```
 

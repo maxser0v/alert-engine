@@ -56,7 +56,7 @@ func newServeCommand() *cobra.Command {
 	f.StringVar(&cfg.addr, "addr", env("ADDR", ":"+env("PORT", "8080")), "HTTP listen address (env ADDR or PORT)")
 	f.StringVar(&cfg.dbPath, "db", env("DB_PATH", "data/alerts.db"), "SQLite database file (env DB_PATH)")
 	f.StringVar(&cfg.apiKey, "api-key", env("TWELVEDATA_API_KEY", ""), "Twelve Data API key (env TWELVEDATA_API_KEY)")
-	f.StringVar(&cfg.evalToken, "eval-token", env("EVAL_TOKEN", ""), "Bearer token for POST /eval/ticks (env EVAL_TOKEN)")
+	f.StringVar(&cfg.evalToken, "eval-token", env("EVAL_TOKEN", ""), "optional: the only bearer token POST /eval/ticks accepts; empty = any bearer token (env EVAL_TOKEN)")
 	f.IntVar(&cfg.credits, "credits", credits, "Twelve Data credits per minute (env TWELVEDATA_CREDITS_PER_MINUTE)")
 	f.IntVar(&cfg.shards, "shards", 0, "stream shards (0 = one per CPU)")
 	userCreds, _ := strconv.Atoi(env("TWELVEDATA_USER_CREDITS", "100"))
@@ -75,7 +75,7 @@ func serve(parent context.Context, cfg serveConfig) error {
 		logger.Warn("TWELVEDATA_API_KEY is not set: live stream, warm-up and daily data are off; /eval/ticks still works")
 	}
 	if cfg.evalToken == "" {
-		logger.Warn("EVAL_TOKEN is not set: POST /eval/ticks answers 401 to everyone")
+		logger.Info("POST /eval/ticks accepts any bearer token (set EVAL_TOKEN to require one exact token)")
 	}
 
 	ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)

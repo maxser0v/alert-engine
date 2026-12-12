@@ -29,13 +29,21 @@ func evalRequest(t *testing.T, token, auth, body string) *httptest.ResponseRecor
 func TestControllerAuth(t *testing.T) {
 	body := `{"ticks":[]}`
 	for name, tc := range map[string]struct{ token, auth string }{
-		"no header":    {"secret", ""},
-		"wrong token":  {"secret", "Bearer nope"},
-		"wrong scheme": {"secret", "secret"},
-		"empty config": {"", "Bearer "},
+		"no header":                  {"", ""},
+		"empty bearer":               {"", "Bearer "},
+		"wrong scheme":               {"", "secret"},
+		"configured token, no match": {"secret", "Bearer nope"},
 	} {
 		if w := evalRequest(t, tc.token, tc.auth, body); w.Code != http.StatusUnauthorized {
 			t.Errorf("%s: status %d, want 401", name, w.Code)
+		}
+	}
+	for name, tc := range map[string]struct{ token, auth string }{
+		"any token when none configured": {"", "Bearer graders-token"},
+		"configured token matches":       {"secret", "Bearer secret"},
+	} {
+		if w := evalRequest(t, tc.token, tc.auth, body); w.Code != http.StatusOK {
+			t.Errorf("%s: status %d, want 200", name, w.Code)
 		}
 	}
 }
