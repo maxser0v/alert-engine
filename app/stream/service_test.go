@@ -634,3 +634,66 @@ func TestConcurrentEvalSameSymbolKeepsNewestSnapshot(t *testing.T) {
 		t.Fatalf("snapshot price %v (%v), state price %v", snap.LastPrice, err, live)
 	}
 }
+
+// After a restart a live symbol's indicators are empty until warm-up lands.
+// Rules must not be evaluated in that gap: a missing indicator counts as
+// false, which would reset Fired and repeat the alert once warm-up arrives.
+func TestRestartWaitsForWarmupBeforeEvaluating(t *testing.T) {
+	store := newFakeStore()
+	cond := cmp(priceOp, "gt", smaOp("1min", 5)) // sma of the warm-up closes is about 28
+	base := t0.Add(30 * time.Minute)
+	at := base
+	pushUntil := func(svc *Service, want int) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for len(store.alertList()) < want {
+			at = at.Add(time.Second)
+			svc.Push(Tick{Symbol: "EUR/USD", Price: 100, Time: at})
+			svc.sync()
+			if time.Now().After(deadline) {
+				t.Fatalf("got %d alerts, want %d", len(store.alertList()), want)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+
+	ready := &fakeWarmer{release: make(chan struct{}), bars: warmBars()}
+	close(ready.release)
+	first := newTestService(t, store, ready)
+	first.RuleAdded(mkRule(t, "r1", "u", []string{"EUR/USD"}, cond))
+	pushUntil(first, 1)
+
+	slow := &fakeWarmer{release: make(chan struct{}), bars: warmBars()}
+	second := newTestService(t, store, slow)
+	r := mkRule(t, "r1", "u", []string{"EUR/USD"}, cond)
+	second.RuleAdded(r)
+	for i := 0; i < 3; i++ { // ticks while the warm-up is still pending
+		at = at.Add(time.Second)
+		second.Push(Tick{Symbol: "EUR/USD", Price: 100, Time: at})
+	}
+	second.sync()
+	states, _ := store.LoadRuleStates(context.Background())
+	if st := states["r1"]["EUR/USD"]; !st.Fired {
+		t.Fatal("rule state was reset while warm-up was pending")
+	}
+	close(slow.release)
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		at = at.Add(time.Second)
+		second.Push(Tick{Symbol: "EUR/USD", Price: 100, Time: at})
+		second.sync()
+		if _, ok := indicatorValue(second, "EUR/USD", r.Cond.Indicators()[0]); ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no indicator value after warm-up")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	at = at.Add(time.Second)
+	second.Push(Tick{Symbol: "EUR/USD", Price: 100, Time: at})
+	second.sync()
+	if n := len(store.alertList()); n != 1 {
+		t.Fatalf("restart repeated the alert: %d alerts", n)
+	}
+}

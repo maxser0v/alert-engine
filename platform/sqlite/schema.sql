@@ -10,6 +10,10 @@ CREATE TABLE IF NOT EXISTS rules (
 );
 CREATE INDEX IF NOT EXISTS rules_user ON rules (user_id, created_at);
 
+-- No unique key on (rule_id, symbol, triggered_at): a rule can fire, re-arm
+-- and fire again on ticks with the same timestamp, and each firing is an
+-- alert. Exactly-once comes from the alert and the rule state committing in
+-- one transaction.
 CREATE TABLE IF NOT EXISTS alerts (
     alert_id     TEXT PRIMARY KEY,
     user_id      TEXT NOT NULL,
@@ -17,8 +21,7 @@ CREATE TABLE IF NOT EXISTS alerts (
     symbol       TEXT NOT NULL,
     triggered_at INTEGER NOT NULL,
     detected_at  INTEGER NOT NULL,
-    vals         TEXT NOT NULL,
-    UNIQUE (rule_id, symbol, triggered_at)
+    vals         TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS alerts_user_detected ON alerts (user_id, detected_at);
 

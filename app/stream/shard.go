@@ -205,6 +205,9 @@ func (sh *shard) onTick(sym *symbolState, t Tick) {
 }
 
 func (sh *shard) step(sym *symbolState, e *ruleEntry, t Tick) {
+	if sh.awaitingWarmup(sym, e.rule) {
+		return // state stays as it was until the indicators have history
+	}
 	fire, changed := e.rule.Cond.Step(sym, &e.state)
 	e.state.AsOf = t.Time
 	if !changed {
@@ -224,6 +227,24 @@ func (sh *shard) step(sym *symbolState, e *ruleEntry, t Tick) {
 		}
 	}
 	sh.svc.cfg.Alerts.Enqueue(ch)
+}
+
+// awaitingWarmup reports whether a live symbol still waits for its first
+// /time_series warm-up on an interval the rule reads. Such a rule is not
+// evaluated yet: its indicators would read as missing, which counts as
+// false, so Step would reset Fired and drop the previous values crosses_*
+// needs. After a restart that meant a second alert for a condition that had
+// already fired, or a missed crossing, as soon as the warm-up landed.
+func (sh *shard) awaitingWarmup(sym *symbolState, r *rules.Rule) bool {
+	if !sym.live || sh.svc.cfg.Warmup == nil {
+		return false
+	}
+	for _, interval := range r.Cond.Intervals() {
+		if ser := sym.find(interval); ser != nil && ser.warmWant > 0 && ser.warmHave == 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // ruleState copies the state so later steps cannot change what was enqueued.

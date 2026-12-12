@@ -207,8 +207,8 @@ func prepareStatements(tx *sql.Tx) (*statements, error) {
 	s := &statements{}
 	var err error
 	// The user comes from the rule row, and no row means the rule was deleted:
-	// then nothing is inserted. OR IGNORE drops repeats of (rule, symbol, triggered_at).
-	s.alert, err = tx.Prepare(`INSERT OR IGNORE INTO alerts
+	// then nothing is inserted.
+	s.alert, err = tx.Prepare(`INSERT INTO alerts
 		(alert_id, user_id, rule_id, symbol, triggered_at, detected_at, vals)
 		SELECT ?, user_id, rule_id, ?, ?, ?, ? FROM rules WHERE rule_id = ?`)
 	if err != nil {

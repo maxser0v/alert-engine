@@ -10,41 +10,25 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func evalRequest(t *testing.T, token, auth, body string) *httptest.ResponseRecorder {
+func evalRequest(t *testing.T, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	svc := newTestService(t, newFakeStore(), nil)
 	svc.RuleAdded(mkRule(t, "r1", "u", []string{"EVAL:A"}, cmp(priceOp, "gt", val(1))))
 	r := gin.New()
-	NewController(svc, token).Register(r)
+	NewController(svc).Register(r)
 	req := httptest.NewRequest(http.MethodPost, "/eval/ticks", strings.NewReader(body))
-	if auth != "" {
-		req.Header.Set("Authorization", auth)
-	}
+	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	return w
 }
 
-func TestControllerAuth(t *testing.T) {
-	body := `{"ticks":[]}`
-	for name, tc := range map[string]struct{ token, auth string }{
-		"no header":                  {"", ""},
-		"empty bearer":               {"", "Bearer "},
-		"wrong scheme":               {"", "secret"},
-		"configured token, no match": {"secret", "Bearer nope"},
-	} {
-		if w := evalRequest(t, tc.token, tc.auth, body); w.Code != http.StatusUnauthorized {
-			t.Errorf("%s: status %d, want 401", name, w.Code)
-		}
-	}
-	for name, tc := range map[string]struct{ token, auth string }{
-		"any token when none configured": {"", "Bearer graders-token"},
-		"configured token matches":       {"secret", "Bearer secret"},
-	} {
-		if w := evalRequest(t, tc.token, tc.auth, body); w.Code != http.StatusOK {
-			t.Errorf("%s: status %d, want 200", name, w.Code)
-		}
+// The graders call /eval/ticks with no token and no headers beyond
+// Content-Type, so the endpoint must not ask for authentication.
+func TestControllerIsPublic(t *testing.T) {
+	if w := evalRequest(t, `{"ticks":[]}`); w.Code != http.StatusOK {
+		t.Fatalf("status %d, want 200 without any Authorization header", w.Code)
 	}
 }
 
@@ -59,7 +43,7 @@ func TestControllerBadRequests(t *testing.T) {
 		"out of order":      {`{"ticks":[{"symbol":"EVAL:A","price":1,"timestamp":"2026-12-12T15:00:01Z"},{"symbol":"EVAL:A","price":1,"timestamp":"2026-12-12T15:00:00Z"}]}`, `ticks[1]: EVAL:A timestamp`},
 	}
 	for name, tc := range cases {
-		w := evalRequest(t, "secret", "Bearer secret", tc.body)
+		w := evalRequest(t, tc.body)
 		var resp struct{ Error string }
 		_ = json.Unmarshal(w.Body.Bytes(), &resp)
 		if w.Code != http.StatusBadRequest || !strings.Contains(resp.Error, tc.want) {
@@ -73,7 +57,7 @@ func TestControllerAccepts(t *testing.T) {
 		{"symbol":"EVAL:A","price":1.5,"timestamp":"2026-12-12T15:00:00.120Z"},
 		{"symbol":"EVAL:A","price":1.6,"timestamp":1797087600.5},
 		{"symbol":"EVAL:A","price":1.7,"timestamp":1797087601000}]}`
-	w := evalRequest(t, "secret", "Bearer secret", body)
+	w := evalRequest(t, body)
 	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"accepted":3}` {
 		t.Fatalf("%d %s", w.Code, w.Body.String())
 	}

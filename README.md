@@ -10,12 +10,12 @@ watches the live stream and daily data and records each firing exactly once, inc
 
 ```bash
 export TWELVEDATA_API_KEY=...   # live stream, warm-up, daily data
-# POST /eval/ticks requires "Authorization: Bearer <token>"; any token is accepted unless EVAL_TOKEN is set
+# POST /eval/ticks is public: no token needed
 go run . serve                  # :8080, database in data/alerts.db
 ```
 
 Flags / env: `--addr` (`ADDR` or `PORT`), `--db` (`DB_PATH`), `--credits` (`TWELVEDATA_CREDITS_PER_MINUTE`, default 610),
-`--shards` (default one per CPU), `--log-level` (`LOG_LEVEL`). Docker: `docker build -t alertengine . && docker run -p 8080:8080 -v $PWD/data:/data -e TWELVEDATA_API_KEY -e EVAL_TOKEN alertengine`.
+`--shards` (default one per CPU), `--log-level` (`LOG_LEVEL`). Docker: `docker build -t alertengine . && docker run -p 8080:8080 -v $PWD/data:/data -e TWELVEDATA_API_KEY alertengine`.
 
 Checks: `go test -race ./...`, `gofmt -l .`, `golangci-lint run`, public evals:
 `python3 evals/run_evals.py --url http://localhost:8080`.
@@ -66,7 +66,11 @@ daily candle has closed.
 - The alert and the state that records it are written in the **same SQLite transaction** (group commit),
   so a crash can never save one without the other. After `kill -9`, states are reloaded and the
   first tick sees `fired = true`.
-- A unique key on (rule, symbol, triggered_at) is a second guard; a deleted rule cannot get new alerts.
+- A deleted rule cannot get new alerts: the insert takes the user from the rule row. There is deliberately no
+  unique key on (rule, symbol, triggered_at), since a rule can fire, re-arm and fire again on ticks with the
+  same timestamp.
+- Live rules with indicators are not evaluated until their first `/time_series` warm-up lands, so a restart
+  cannot reset `fired` through not-yet-available indicators and alert again.
 - Live ticks older than the last processed tick of the symbol are dropped (reconnect replays).
 
 ## How credits are spent

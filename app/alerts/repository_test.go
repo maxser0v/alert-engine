@@ -107,19 +107,21 @@ func TestAlertAndStatesCommitTogether(t *testing.T) {
 	}
 }
 
-func TestDuplicateTriggerStoredOnce(t *testing.T) {
+// A rule can fire, re-arm and fire again on ticks with the same timestamp:
+// each firing is its own alert, so nothing may drop the second one.
+func TestSameTriggerTimeStoresEveryFiring(t *testing.T) {
 	repo := startRepo(t, filepath.Join(t.TempDir(), "a.db"))
 	repo.addRule(t, "r1", "u1")
 	at := time.Now()
 	repo.Enqueue(Change{Alert: testAlert("r1", "AAPL", at)})
 	repo.Enqueue(Change{Alert: testAlert("r1", "AAPL", at)})
 	repo.barrier(t)
-	repo.Enqueue(Change{Alert: testAlert("r1", "AAPL", at)}) // replay in a later batch
+	repo.Enqueue(Change{Alert: testAlert("r1", "AAPL", at)}) // and in a later batch
 	repo.barrier(t)
 
 	got, _ := repo.List(context.Background(), "u1", time.Time{})
-	if len(got) != 1 {
-		t.Fatalf("%d alerts stored, want 1", len(got))
+	if len(got) != 3 {
+		t.Fatalf("%d alerts stored, want 3", len(got))
 	}
 }
 

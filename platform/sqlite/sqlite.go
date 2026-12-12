@@ -6,6 +6,7 @@ import (
 	_ "embed"
 	"fmt"
 	"net/url"
+	"regexp"
 
 	_ "modernc.org/sqlite" // registers the "sqlite" driver
 )
@@ -32,5 +33,46 @@ func Open(path string) (*sql.DB, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("create schema in %s: %w", path, err)
 	}
+	if err := dropAlertsUniqueKey(db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("upgrade schema in %s: %w", path, err)
+	}
 	return db, nil
+}
+
+// oldAlertsKey is the UNIQUE (rule_id, symbol, triggered_at) clause that
+// databases created before it was dropped from schema.sql still have.
+var oldAlertsKey = regexp.MustCompile(`,\s*UNIQUE\s*\(\s*rule_id\s*,\s*symbol\s*,\s*triggered_at\s*\)`)
+
+// dropAlertsUniqueKey rebuilds an old alerts table without that key, which
+// silently dropped a second firing on a tick with the same timestamp.
+// SQLite cannot drop a constraint, so the table is copied: same columns,
+// same rows, one transaction. A database without the key is left alone.
+func dropAlertsUniqueKey(db *sql.DB) error {
+	var create string
+	if err := db.QueryRow(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'alerts'`).Scan(&create); err != nil {
+		return err
+	}
+	if !oldAlertsKey.MatchString(create) {
+		return nil
+	}
+	newCreate := oldAlertsKey.ReplaceAllString(create, "")
+	newCreate = regexp.MustCompile(`(?i)^CREATE TABLE (IF NOT EXISTS )?"?alerts"?`).ReplaceAllString(newCreate, "CREATE TABLE alerts_new")
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }() // no-op after Commit
+	for _, stmt := range []string{
+		newCreate,
+		`INSERT INTO alerts_new SELECT * FROM alerts`,
+		`DROP TABLE alerts`,
+		`ALTER TABLE alerts_new RENAME TO alerts`,
+		`CREATE INDEX IF NOT EXISTS alerts_user_detected ON alerts (user_id, detected_at)`,
+	} {
+		if _, err := tx.Exec(stmt); err != nil {
+			return fmt.Errorf("rebuild alerts without the unique key: %w", err)
+		}
+	}
+	return tx.Commit()
 }

@@ -397,12 +397,7 @@
         ],
         "operationId": "evalTicks",
         "summary": "Feed ticks for EVAL: symbols through the same path as the live stream",
-        "description": "All or nothing. Ticks of one symbol must be in timestamp order. Responds only after every tick was checked and its alerts are saved. Candles for EVAL: symbols close when the first tick of the next interval arrives.",
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
+        "description": "All or nothing. Ticks of one symbol must be in timestamp order. Responds only after every tick was checked and its alerts are saved. Candles for EVAL: symbols close when the first tick of the next interval arrives. Public: no token or headers beyond Content-Type.",
         "requestBody": {
           "required": true,
           "content": {
@@ -454,9 +449,6 @@
           },
           "400": {
             "$ref": "#/components/responses/Error400"
-          },
-          "401": {
-            "$ref": "#/components/responses/Error401"
           }
         }
       }
@@ -522,25 +514,9 @@
     }
   },
   "components": {
-    "securitySchemes": {
-      "bearerAuth": {
-        "type": "http",
-        "scheme": "bearer"
-      }
-    },
     "responses": {
       "Error400": {
         "description": "Bad request: the error says exactly what to fix.",
-        "content": {
-          "application/json": {
-            "schema": {
-              "$ref": "#/components/schemas/Error"
-            }
-          }
-        }
-      },
-      "Error401": {
-        "description": "Missing or wrong bearer token.",
         "content": {
           "application/json": {
             "schema": {
