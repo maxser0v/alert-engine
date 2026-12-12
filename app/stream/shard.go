@@ -2,6 +2,7 @@ package stream
 
 import (
 	"encoding/json"
+	"slices"
 	"sort"
 	"time"
 
@@ -33,8 +34,9 @@ type msg struct {
 }
 
 type batchMsg struct {
-	ticks []Tick
-	done  chan struct{}
+	ticks   []Tick
+	done    chan struct{}
+	changes []alerts.Change // what the batch wrote, committed together by Eval
 }
 
 type addRuleMsg struct {
@@ -124,6 +126,7 @@ type shard struct {
 	svc     *Service
 	in      chan msg
 	symbols map[string]*symbolState
+	pending *[]alerts.Change // set while an eval batch runs; see enqueue
 }
 
 func newShard(svc *Service, queue int) *shard {
@@ -167,9 +170,12 @@ func (sh *shard) handle(m msg) {
 	}
 }
 
-// onBatch applies eval ticks in order, then persists what they touched so the
-// request can answer only after a commit.
+// onBatch applies eval ticks in order and collects what they changed
+// (alerts, rule states, snapshots of the symbols they touched) in b.changes,
+// which Eval commits in one transaction.
 func (sh *shard) onBatch(b *batchMsg) {
+	sh.pending = &b.changes
+	defer func() { sh.pending = nil }()
 	var touched []*symbolState
 	for _, t := range b.ticks {
 		sym := sh.symbols[t.Symbol]
@@ -226,7 +232,7 @@ func (sh *shard) step(sym *symbolState, e *ruleEntry, t Tick) {
 			Values:      e.rule.Cond.Values(sym),
 		}
 	}
-	sh.svc.cfg.Alerts.Enqueue(ch)
+	sh.enqueue(ch)
 }
 
 // awaitingWarmup reports whether a live symbol still waits for its first
@@ -268,13 +274,29 @@ func (sh *shard) flush(sym *symbolState) {
 	for _, e := range sym.entries {
 		if e.dirty {
 			e.dirty = false
-			sh.svc.cfg.Alerts.Enqueue(alerts.Change{RuleState: ruleState(e, sym.name)})
+			sh.enqueue(alerts.Change{RuleState: ruleState(e, sym.name)})
 		}
 	}
 }
 
 func (sh *shard) enqueueSymbol(name string, data json.RawMessage) {
-	sh.svc.cfg.Alerts.Enqueue(alerts.Change{Symbol: &alerts.SymbolState{Symbol: name, Data: data}})
+	sh.enqueue(alerts.Change{Symbol: &alerts.SymbolState{Symbol: name, Data: data}})
+}
+
+// enqueue hands a change to the writer, or to the running eval batch, whose
+// changes commit together. A buffered rule state gets its own copy of Prev:
+// the rule keeps stepping (and rewriting Prev) before the batch is encoded.
+func (sh *shard) enqueue(c alerts.Change) {
+	if sh.pending != nil {
+		if rs := c.RuleState; rs != nil {
+			cp := *rs
+			cp.State.Prev = slices.Clone(rs.State.Prev)
+			c.RuleState = &cp
+		}
+		*sh.pending = append(*sh.pending, c)
+		return
+	}
+	sh.svc.cfg.Alerts.Enqueue(c)
 }
 
 // flushLive saves a live symbol's candles at most once a minute, and only when

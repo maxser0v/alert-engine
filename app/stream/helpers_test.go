@@ -21,6 +21,8 @@ type fakeStore struct {
 	ruleStates map[string]map[string]condition.State
 	symStates  map[string]json.RawMessage
 	symWrites  map[string]int
+	singles    int // changes enqueued one by one
+	groups     int // EnqueueAll calls
 }
 
 func newFakeStore() *fakeStore {
@@ -28,6 +30,13 @@ func newFakeStore() *fakeStore {
 }
 
 func (f *fakeStore) Enqueue(c alerts.Change) {
+	f.mu.Lock()
+	f.singles++
+	f.mu.Unlock()
+	f.apply(c)
+}
+
+func (f *fakeStore) apply(c alerts.Change) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if c.Alert != nil {
@@ -48,6 +57,15 @@ func (f *fakeStore) Enqueue(c alerts.Change) {
 		} else {
 			f.symStates[s.Symbol] = slices.Clone(s.Data)
 		}
+	}
+}
+
+func (f *fakeStore) EnqueueAll(changes []alerts.Change) {
+	f.mu.Lock()
+	f.groups++
+	f.mu.Unlock()
+	for _, c := range changes {
+		f.apply(c)
 	}
 }
 

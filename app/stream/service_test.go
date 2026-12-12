@@ -724,3 +724,26 @@ func TestRestartWaitsForWarmupBeforeEvaluating(t *testing.T) {
 		t.Fatalf("restart repeated the alert: %d alerts", n)
 	}
 }
+
+// An /eval/ticks request hands all its changes (alerts, rule states, symbol
+// snapshots) to the store as one group, so a kill -9 cannot keep half of it.
+func TestEvalCommitsRequestAsOneGroup(t *testing.T) {
+	store := newFakeStore()
+	svc := newTestService(t, store, nil)
+	svc.RuleAdded(mkRule(t, "r1", "u", []string{"EVAL:A", "EVAL:B"}, cmp(priceOp, "gt", val(1))))
+	mustEval(t, svc, tick("EVAL:A", 0, 2), tick("EVAL:B", 0, 2), tick("EVAL:A", time.Second, 0.5))
+	store.mu.Lock()
+	singles, groups := store.singles, store.groups
+	store.mu.Unlock()
+	if singles != 0 || groups != 1 {
+		t.Fatalf("eval request: %d single changes, %d groups; want 0 and 1", singles, groups)
+	}
+	if n := len(store.alertList()); n != 2 {
+		t.Fatalf("alerts = %d, want 2", n)
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if store.symStates["EVAL:A"] == nil || store.symStates["EVAL:B"] == nil {
+		t.Fatal("symbol snapshots not in the group")
+	}
+}

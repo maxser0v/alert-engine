@@ -86,6 +86,9 @@ rule fires for every matching item.
 - Live rules with indicators are not evaluated until their first `/time_series` warm-up lands, so a restart
   cannot reset `fired` through not-yet-available indicators and alert again.
 - Live ticks older than the last processed tick of the symbol are dropped (reconnect replays).
+- A `POST /eval/ticks` request commits in one transaction (alerts, rule states and the symbols' candles and
+  last tick together), so a `kill -9` mid-request keeps all of it or none; a resent request then either
+  replays cleanly or is refused as out of order, never repeating alerts.
 - News rules keep the IDs of the latest 50 items seen per (rule, symbol) in that same state, committed
   with each alert, so neither a repeat poll nor a restart fires an item twice. Polls read only the
   newest 10 items, so an ID that drops out of the list can never come back. Items published in the
