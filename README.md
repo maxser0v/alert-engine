@@ -38,7 +38,8 @@ Public evals against the live URL: 25/25 for the levels the run covers (1 and 2)
   Live they matched the API to 0.000% on BTC/USD and EUR/USD, 1min.
 - **5. Stream at scale.** Test with 3,600 rules, 300 users and 600 symbols: p99 latency 0.22 ms,
   ~100 MB RSS, 0 duplicates. The 500 symbols with the most rules are subscribed (the key's
-  WebSocket limit).
+  WebSocket limit); the rest are polled over REST (`/price`, every 10 s, 120 symbols per credit)
+  and go through the same shards.
 - **6. Fundamentals.** `field` paths into any endpoint (`statistics`, `earnings`, `income_statement`, …).
   A missing path makes the comparison false. Public fundamentals evals: 3/3.
 - **7. Thousands of instruments under load.** Test with 4,000 daily rules over 1,000 US stocks: all

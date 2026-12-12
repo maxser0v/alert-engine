@@ -366,10 +366,40 @@ func (s *Service) Push(t Tick) {
 
 // LiveSymbols lists the symbols the WebSocket must deliver: the ones with
 // the most rules first, capped to Config.MaxLiveSymbols, then sorted by name.
-// Rules on symbols over the cap stay stored and start when there is room.
+// Symbols over the cap are polled over REST instead (OverflowSymbols).
 func (s *Service) LiveSymbols() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	out := s.rankedLocked()
+	if limit := s.cfg.MaxLiveSymbols; limit > 0 && len(out) > limit {
+		s.warnCapped(len(out)-limit, limit)
+		out = out[:limit]
+	} else if s.capActive {
+		s.capActive = false
+		s.cfg.Logger.Info("all live symbols fit the WebSocket limit again")
+	}
+	slices.Sort(out)
+	return out
+}
+
+// OverflowSymbols lists the live symbols that do not fit the WebSocket cap,
+// sorted by name. RunPoller fetches their prices over REST.
+func (s *Service) OverflowSymbols() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := s.rankedLocked()
+	limit := s.cfg.MaxLiveSymbols
+	if limit <= 0 || len(out) <= limit {
+		return nil
+	}
+	out = out[limit:]
+	slices.Sort(out)
+	return out
+}
+
+// rankedLocked returns the live (non-eval) symbols with the most rules
+// first, ties by name. Call with s.mu held.
+func (s *Service) rankedLocked() []string {
 	out := make([]string, 0, len(s.symbols))
 	for symbol := range s.symbols {
 		if !isEval(symbol) {
@@ -382,14 +412,6 @@ func (s *Service) LiveSymbols() []string {
 		}
 		return strings.Compare(a, b)
 	})
-	if limit := s.cfg.MaxLiveSymbols; limit > 0 && len(out) > limit {
-		s.warnCapped(len(out)-limit, limit)
-		out = out[:limit]
-	} else if s.capActive {
-		s.capActive = false
-		s.cfg.Logger.Info("all live symbols fit the WebSocket limit again")
-	}
-	slices.Sort(out)
 	return out
 }
 
@@ -402,7 +424,7 @@ func (s *Service) warnCapped(dropped, limit int) {
 		return
 	}
 	s.capWarnedAt = now
-	s.cfg.Logger.Warn("more live symbols than the WebSocket allows; the least used get no stream", "limit", limit, "dropped", dropped)
+	s.cfg.Logger.Warn("more live symbols than the WebSocket allows; the least used are polled over REST instead", "limit", limit, "dropped", dropped)
 }
 
 // OnSymbolsChanged registers the function called (asynchronously) whenever

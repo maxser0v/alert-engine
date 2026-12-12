@@ -145,9 +145,11 @@ func serve(parent context.Context, cfg serveConfig) error {
 				logger.Error("stream worker stopped", "err", err)
 			}
 		}()
+		// Symbols over the WebSocket cap, or refused by it, get REST prices.
+		go stream.RunPoller(twelvedata.Background(ctx), streamSvc, market, feed.Refused, stream.PollEvery)
 	}
 
-	router := newRouter(logger, health(feed, market),
+	router := newRouter(logger, health(feed, market, streamSvc),
 		rules.NewController(rulesSvc),
 		alerts.NewController(alertRepo),
 		stream.NewController(streamSvc),
@@ -190,9 +192,12 @@ func newRouter(logger *slog.Logger, healthHandler gin.HandlerFunc, controllers .
 	return r
 }
 
-func health(feed *twelvedata.Stream, market *twelvedata.Client) gin.HandlerFunc {
+func health(feed *twelvedata.Stream, market *twelvedata.Client, streamSvc *stream.Service) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		out := gin.H{"status": "ok", "twelvedata": market.Stats(), "goroutines": runtime.NumGoroutine()}
+		if polled := streamSvc.OverflowSymbols(); len(polled) > 0 {
+			out["stream_polled_symbols"] = len(polled) // over the WebSocket cap: REST every 10 s
+		}
 		if feed != nil {
 			connected, last := feed.Status()
 			out["stream_connected"] = connected
