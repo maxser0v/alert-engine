@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -24,9 +25,13 @@ const (
 	maxBatch       = 120 // symbols per batch call; still 1 credit
 	defaultBaseURL = "https://api.twelvedata.com"
 	dailyTTL       = 10 * time.Minute
-	fundamentalTTL = 6 * time.Hour
-	notFoundTTL    = time.Hour
-	maxAttempts    = 3
+	// Fundamentals must be no older than a day. Each entry lives 20–23 h at
+	// random, so symbols fetched together don't all expire (and burn credits)
+	// at the same moment.
+	fundamentalMinTTL = 20 * time.Hour
+	fundamentalJitter = 3 * time.Hour
+	notFoundTTL       = time.Hour
+	maxAttempts       = 3
 )
 
 // ErrNotFound means Twelve Data has no such symbol or data.
@@ -194,7 +199,7 @@ func (c *Client) Endpoint(ctx context.Context, endpoint, symbol string) (json.Ra
 	}
 	q := url.Values{}
 	q.Set("symbol", symbol)
-	body, err := c.get(ctx, endpoint, q, fundamentalTTL)
+	body, err := c.get(ctx, endpoint, q, fundamentalMinTTL+rand.N(fundamentalJitter))
 	if err != nil {
 		return nil, err
 	}

@@ -11,6 +11,7 @@ import (
 type limiter struct {
 	mu          sync.Mutex
 	perMinute   int
+	reserved    int // credits per minute that background work may not use
 	windowStart time.Time
 	used        int
 	now         func() time.Time
@@ -42,13 +43,18 @@ func (l *limiter) roll(now time.Time) time.Time {
 	return w
 }
 
-// reserve takes one credit, sleeping until the next minute if this one is spent.
+// reserve takes one credit, sleeping until the next minute if this one is
+// spent. Background work stops short of the share reserved for user requests.
 func (l *limiter) reserve(ctx context.Context) error {
 	for {
 		l.mu.Lock()
+		limit := l.perMinute
+		if isBackground(ctx) {
+			limit -= l.reserved
+		}
 		now := l.now()
 		w := l.roll(now)
-		if l.used < l.perMinute {
+		if l.used < limit {
 			l.used++
 			l.mu.Unlock()
 			return nil

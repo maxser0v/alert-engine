@@ -39,6 +39,7 @@ type serveConfig struct {
 	logLevel  string
 	pprofAddr string
 	maxLive   int
+	userCreds int
 }
 
 func newServeCommand() *cobra.Command {
@@ -58,6 +59,8 @@ func newServeCommand() *cobra.Command {
 	f.StringVar(&cfg.evalToken, "eval-token", env("EVAL_TOKEN", ""), "Bearer token for POST /eval/ticks (env EVAL_TOKEN)")
 	f.IntVar(&cfg.credits, "credits", credits, "Twelve Data credits per minute (env TWELVEDATA_CREDITS_PER_MINUTE)")
 	f.IntVar(&cfg.shards, "shards", 0, "stream shards (0 = one per CPU)")
+	userCreds, _ := strconv.Atoi(env("TWELVEDATA_USER_CREDITS", "100"))
+	f.IntVar(&cfg.userCreds, "user-credits", userCreds, "credits per minute kept for user requests such as backtests; background refresh and warm-up use the rest (env TWELVEDATA_USER_CREDITS)")
 	maxLive, _ := strconv.Atoi(env("STREAM_MAX_SYMBOLS", "500"))
 	f.IntVar(&cfg.maxLive, "max-live-symbols", maxLive, "WebSocket symbol limit of the API key; symbols with the most rules win (env STREAM_MAX_SYMBOLS, negative = no cap)")
 	f.StringVar(&cfg.pprofAddr, "pprof-addr", env("PPROF_ADDR", ""), "serve net/http/pprof on this address, e.g. 127.0.0.1:6060 (off when empty)")
@@ -106,16 +109,19 @@ func serve(parent context.Context, cfg serveConfig) error {
 	}()
 
 	market := twelvedata.NewClient(cfg.apiKey, "", cfg.credits, logger.With("component", "twelvedata"))
+	market.ReserveForRequests(cfg.userCreds)
 	streamCfg := stream.Config{Shards: cfg.shards, MaxLiveSymbols: cfg.maxLive, Alerts: alertRepo, Logger: logger.With("component", "stream"), Now: time.Now}
 	if cfg.apiKey != "" {
 		streamCfg.Warmup = market
 	}
 	streamSvc := stream.NewService(streamCfg)
 	dailySvc := daily.NewService(daily.Config{Data: market, Alerts: alertRepo, Logger: logger.With("component", "daily"), Now: time.Now})
-	if err := streamSvc.Start(ctx); err != nil {
+	// The engines' own fetches (warm-up, daily refresh) are background work;
+	// backtests run on the request's context and get the reserved credits.
+	if err := streamSvc.Start(twelvedata.Background(ctx)); err != nil {
 		return fmt.Errorf("start stream engine: %w", err)
 	}
-	if err := dailySvc.Start(ctx); err != nil {
+	if err := dailySvc.Start(twelvedata.Background(ctx)); err != nil {
 		return fmt.Errorf("start daily engine: %w", err)
 	}
 
