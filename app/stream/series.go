@@ -202,18 +202,14 @@ type seriesSnapshot struct {
 	Closes    []float64 `json:"closes"`
 }
 
-// snapshot keeps at most keep newest closed candles (all when keep <= 0).
-func (s *series) snapshot(keep int) seriesSnapshot {
+// snapshot copies the open candle and every closed one.
+func (s *series) snapshot() seriesSnapshot {
 	n := s.ring.len()
-	skip := 0
-	if keep > 0 && n > keep {
-		skip = n - keep
-	}
 	snap := seriesSnapshot{
 		HasOpen: s.hasOpen, OpenStart: s.openStart, OpenClose: s.openClose,
-		Starts: make([]int64, 0, n-skip), Closes: make([]float64, 0, n-skip),
+		Starts: make([]int64, 0, n), Closes: make([]float64, 0, n),
 	}
-	for i := skip; i < n; i++ {
+	for i := 0; i < n; i++ {
 		c := s.ring.at(i)
 		snap.Starts = append(snap.Starts, c.start)
 		snap.Closes = append(snap.Closes, c.close)

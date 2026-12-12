@@ -3,6 +3,7 @@ package stream
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"alertengine/app/condition"
+	"alertengine/app/rules"
 	"alertengine/app/twelvedata"
 )
 
@@ -538,8 +540,97 @@ func TestLiveSymbolsCapOrderAndWarn(t *testing.T) {
 	if got := svc.LiveSymbols(); len(got) != 2 || got[0] != "BBB" || got[1] != "CCC" {
 		t.Fatalf("LiveSymbols = %v", got)
 	}
+	rule("r4", "DDD") // a second dropped symbol within the minute: no second warning
 	svc.LiveSymbols()
-	if n := strings.Count(logs.String(), "dropped=1"); n != 1 {
-		t.Fatalf("want one warning while the dropped count is unchanged, got %d:\n%s", n, logs.String())
+	if n := strings.Count(logs.String(), "level=WARN"); n != 1 {
+		t.Fatalf("want one warning per minute, got %d:\n%s", n, logs.String())
+	}
+	for _, id := range []string{"r1", "r2", "r3", "r4"} {
+		svc.RuleRemoved(&rules.Rule{ID: id})
+	}
+	svc.LiveSymbols()
+	if n := strings.Count(logs.String(), "level=INFO"); n != 1 {
+		t.Fatalf("want one info line when the cap no longer drops symbols, got %d:\n%s", n, logs.String())
+	}
+}
+
+func TestLiveSnapshotHasNoCandles(t *testing.T) {
+	store := newFakeStore()
+	svc := newTestService(t, store, nil)
+	svc.RuleAdded(mkRule(t, "r1", "u", []string{"EUR/USD", "EVAL:A"}, cmp(smaOp("1min", 3), "gt", val(0))))
+	svc.Push(tick("EUR/USD", 0, 1.5))
+	mustEval(t, svc, minuteTicks("EVAL:A", 0, 10, 20)...)
+	svc.sync()
+	svc.inspect("EUR/USD", func(sym *symbolState) { sym.dirty = true })
+	svc.shardFor("EUR/USD").in <- msg{kind: msgSnapshot}
+	svc.sync()
+	var live, eval symbolSnapshot
+	store.mu.Lock()
+	liveRaw, evalRaw := store.symStates["EUR/USD"], store.symStates["EVAL:A"]
+	store.mu.Unlock()
+	if err := json.Unmarshal(liveRaw, &live); err != nil || live.LastPrice != 1.5 || len(live.Series) != 0 {
+		t.Fatalf("live snapshot = %s (%v)", liveRaw, err)
+	}
+	if err := json.Unmarshal(evalRaw, &eval); err != nil || len(eval.Series["1min"].Closes) != 1 {
+		t.Fatalf("eval snapshot = %s (%v)", evalRaw, err)
+	}
+}
+
+func TestConcurrentEvalDifferentSymbols(t *testing.T) {
+	store := newFakeStore()
+	svc := newTestService(t, store, nil)
+	const clients = 8
+	for i := 0; i < clients; i++ {
+		svc.RuleAdded(mkRule(t, fmt.Sprintf("r%d", i), "u", []string{fmt.Sprintf("EVAL:C%d", i)}, cmp(priceOp, "gt", val(1))))
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < clients; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sym := fmt.Sprintf("EVAL:C%d", i)
+			for j := 0; j < 50; j++ {
+				if err := svc.Eval(context.Background(), []Tick{tick(sym, time.Duration(j)*time.Second, 2)}); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if n := len(store.alertList()); n != clients {
+		t.Fatalf("want %d alerts, got %d", clients, n)
+	}
+}
+
+// Overlapping requests on one symbol: the persisted snapshot must be the
+// state of the last processed batch, never an older one.
+func TestConcurrentEvalSameSymbolKeepsNewestSnapshot(t *testing.T) {
+	store := newFakeStore()
+	svc := newTestService(t, store, nil)
+	svc.RuleAdded(mkRule(t, "r1", "u", []string{"EVAL:S"}, cmp(priceOp, "gt", val(1e9))))
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 50; j++ {
+				// Equal timestamps are allowed, so every request validates in any order.
+				if err := svc.Eval(context.Background(), []Tick{tick("EVAL:S", time.Second, float64(i*100+j))}); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	var live float64
+	svc.inspect("EVAL:S", func(sym *symbolState) { live = sym.price })
+	var snap symbolSnapshot
+	store.mu.Lock()
+	raw := store.symStates["EVAL:S"]
+	store.mu.Unlock()
+	if err := json.Unmarshal(raw, &snap); err != nil || snap.LastPrice != live {
+		t.Fatalf("snapshot price %v (%v), state price %v", snap.LastPrice, err, live)
 	}
 }

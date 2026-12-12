@@ -83,13 +83,14 @@ type Service struct {
 	cfg    Config
 	shards []*shard
 
-	ctx       context.Context
-	stopped   chan struct{} // closed when the service context ends
-	warmRetry time.Duration
-	batchWait time.Duration // how long the batcher collects warm-up requests
-	gapWait   func(now time.Time, interval time.Duration) time.Duration
-	warmCh    chan warmRequest
-	capWarned int // dropped-symbol count last logged
+	ctx         context.Context
+	stopped     chan struct{} // closed when the service context ends
+	warmRetry   time.Duration
+	batchWait   time.Duration // how long the batcher collects warm-up requests
+	gapWait     func(now time.Time, interval time.Duration) time.Duration
+	warmCh      chan warmRequest
+	capWarnedAt time.Time // when the live-symbol cap warning was last logged
+	capActive   bool      // symbols are being dropped
 
 	ruleMu sync.Mutex // serialises RuleAdded/RuleRemoved, so shards see them in order
 	evalMu sync.Mutex // serialises Eval calls
@@ -371,17 +372,26 @@ func (s *Service) LiveSymbols() []string {
 		return strings.Compare(a, b)
 	})
 	if limit := s.cfg.MaxLiveSymbols; limit > 0 && len(out) > limit {
-		dropped := len(out) - limit
-		if dropped != s.capWarned {
-			s.cfg.Logger.Warn("more live symbols than the WebSocket allows; the least used get no stream", "limit", limit, "dropped", dropped)
-		}
-		s.capWarned = dropped
+		s.warnCapped(len(out)-limit, limit)
 		out = out[:limit]
-	} else {
-		s.capWarned = 0
+	} else if s.capActive {
+		s.capActive = false
+		s.cfg.Logger.Info("all live symbols fit the WebSocket limit again")
 	}
 	slices.Sort(out)
 	return out
+}
+
+// warnCapped logs the dropped-symbols warning at most once a minute, so bulk
+// rule creation does not flood the log. Call with s.mu held.
+func (s *Service) warnCapped(dropped, limit int) {
+	s.capActive = true
+	now := s.cfg.Now()
+	if !s.capWarnedAt.IsZero() && now.Sub(s.capWarnedAt) < time.Minute {
+		return
+	}
+	s.capWarnedAt = now
+	s.cfg.Logger.Warn("more live symbols than the WebSocket allows; the least used get no stream", "limit", limit, "dropped", dropped)
 }
 
 // OnSymbolsChanged registers the function called (asynchronously) whenever
@@ -404,33 +414,55 @@ func (s *Service) notifySymbolsChanged() {
 // Eval applies eval ticks exactly like live ones and returns after their
 // alerts and states are committed. It is all or nothing: a request with any
 // invalid tick changes nothing.
+//
+// The mutex covers validation and dispatch only. Dispatch order is the
+// validation order, and every shard handles its messages in order, so each
+// symbol sees its ticks (and enqueues its snapshots) in timestamp order even
+// when requests overlap. Waiting and the commit barrier happen outside.
 func (s *Service) Eval(ctx context.Context, ticks []Tick) error {
+	dones, err := s.acceptAndDispatch(ticks)
+	if err != nil {
+		return err
+	}
+	if !s.wait(dones) {
+		return errors.New("engine is shutting down")
+	}
+	return s.cfg.Alerts.Barrier(ctx)
+}
+
+func (s *Service) acceptAndDispatch(ticks []Tick) ([]chan struct{}, error) {
 	s.evalMu.Lock()
 	defer s.evalMu.Unlock()
 	if err := s.acceptTicks(ticks); err != nil {
-		return err
+		return nil, err
 	}
 	perShard := map[*shard][]Tick{}
 	for _, t := range ticks {
 		sh := s.shardFor(t.Symbol)
 		perShard[sh] = append(perShard[sh], t)
 	}
-	if !s.runBatches(perShard) {
-		return errors.New("engine is shutting down")
+	dones, ok := s.dispatch(perShard)
+	if !ok {
+		return nil, errors.New("engine is shutting down")
 	}
-	return s.cfg.Alerts.Barrier(ctx)
+	return dones, nil
 }
 
-// runBatches hands each shard its ticks and waits until all are processed.
-func (s *Service) runBatches(perShard map[*shard][]Tick) bool {
+// dispatch hands each shard its ticks and returns the channels that close
+// when a shard has processed (and persisted) its part.
+func (s *Service) dispatch(perShard map[*shard][]Tick) ([]chan struct{}, bool) {
 	var dones []chan struct{}
 	for sh, ticks := range perShard {
 		done := make(chan struct{})
 		if !s.send(sh, msg{kind: msgBatch, arg: &batchMsg{ticks: ticks, done: done}}) {
-			return false
+			return nil, false
 		}
 		dones = append(dones, done)
 	}
+	return dones, true
+}
+
+func (s *Service) wait(dones []chan struct{}) bool {
 	for _, done := range dones {
 		select {
 		case <-done:
@@ -460,7 +492,9 @@ func (s *Service) sync() {
 	for _, sh := range s.shards {
 		perShard[sh] = nil
 	}
-	s.runBatches(perShard)
+	if dones, ok := s.dispatch(perShard); ok {
+		s.wait(dones)
+	}
 }
 
 // acceptTicks validates the whole request, then records the newest time per

@@ -253,20 +253,18 @@ func (sh *shard) enqueueSymbol(name string, data json.RawMessage) {
 	sh.svc.cfg.Alerts.Enqueue(alerts.Change{Symbol: &alerts.SymbolState{Symbol: name, Data: data}})
 }
 
-// snapshot serialises the symbol. Eval symbols keep their whole ring, since
-// it is their only history; live symbols keep what warm-up needs, because
-// warm-up refreshes the rest.
+// snapshot serialises the symbol. Eval symbols keep every candle, since that
+// is their only history. Live symbols keep just the last tick: warm-up
+// rebuilds the candles from the API, so persisting them is wasted writes.
 func (sym *symbolState) snapshot() json.RawMessage {
 	snap := symbolSnapshot{
 		LastTime: sym.lastTime, LastPrice: sym.price, HasPrice: sym.hasPrice,
-		Series: make(map[string]seriesSnapshot, len(sym.series)),
 	}
-	for _, ser := range sym.series {
-		keep := 0
-		if sym.live {
-			keep = ser.warmWant
+	if !sym.live {
+		snap.Series = make(map[string]seriesSnapshot, len(sym.series))
+		for _, ser := range sym.series {
+			snap.Series[ser.interval] = ser.snapshot()
 		}
-		snap.Series[ser.interval] = ser.snapshot(keep)
 	}
 	data, _ := json.Marshal(snap) // plain numbers and times: cannot fail
 	return data
@@ -464,6 +462,5 @@ func (sh *shard) mergeWarm(sym *symbolState, ser *series, bars []twelvedata.Bar)
 	}
 	ser.ring.reset(merged)
 	ser.rebuildInstances(sh.svc.cfg.Logger)
-	sym.dirty = true
 	return lastAPI+int64(ser.dur/time.Second) < next
 }
