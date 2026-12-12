@@ -23,8 +23,7 @@ Checks: `go test -race ./...`, `gofmt -l .`, `golangci-lint run`, public evals:
 ## Levels
 
 All nine levels are implemented. Each one was checked against the real Twelve Data API on 2026-12-12.
-Public evals scored 15/15 for levels 1–3. The case-by-case checklist is in [docs/GOTCHAS.md](docs/GOTCHAS.md)
-and the measurements are in [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
+Public evals scored 15/15 for levels 1–3.
 
 - **1. Daily data.** Rules on price and indicators over daily candles, `all`/`any` nested to any depth,
   `backtest?days=N`. Only closed candles count. Daily indicator values come from the API, so they
@@ -128,7 +127,7 @@ rule fires for every matching item.
   (unless the candle already holds a later price) and the indicators are recomputed from the stored
   candles; it is not the current `price`.
 - `detected_at` is the wall-clock time the rule fired, so `detected_at − triggered_at` is the latency
-  measured from the moment the price arrived: p99 0.22 ms live (docs/PERFORMANCE.md). It excludes the network path from Twelve Data.
+  measured from the moment the price arrived: p99 0.22 ms live. It excludes the network path from Twelve Data.
 
 ## How credits are spent
 

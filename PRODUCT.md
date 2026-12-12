@@ -38,7 +38,7 @@ Technical: no build step; the Go app serves static files from `app/ui/static`.
 
 ## Evidence on Hand
 
-Real alerts and rules come from the running engine; no customer quotes, benchmarks, or claims beyond `docs/PERFORMANCE.md` measurements may be shown in the UI.
+Real alerts and rules come from the running engine; no customer quotes, benchmarks, or claims beyond the measurements in README.md may be shown in the UI.
 
 ## Product Principles
 
