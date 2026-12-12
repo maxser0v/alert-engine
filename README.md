@@ -145,6 +145,6 @@ total: with more symbols, each is polled less often. Symbols of newly created ru
 
 Small achievements:
 
-- Pelmeny cooker
+- Came up with a new way of cooking pelmeni that cuts cooking time by 15%
 - Taught a Go engine to compute MACD exactly like TA-Lib
 - Survived two Git history rewrites in one afternoon
