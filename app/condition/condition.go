@@ -20,6 +20,9 @@ const (
 	// KindDaily rules run once per closed daily candle; they use 1day
 	// indicators or fundamentals fields.
 	KindDaily Kind = "daily"
+	// KindNews rules run once per news item of a symbol; they read news
+	// operands and constants only.
+	KindNews Kind = "news"
 )
 
 const (
@@ -56,6 +59,10 @@ type State struct {
 	// AsOf is the time of the tick or candle last evaluated. Step does not
 	// set it; engines do, so after a restart they know what was already seen.
 	AsOf time.Time `json:"as_of"`
+	// Seen holds the IDs of the latest news items already evaluated, oldest
+	// first (news rules only). Items can share a timestamp or show up late,
+	// so a time alone cannot tell old items from new ones.
+	Seen []string `json:"seen,omitempty"`
 
 	results []bool
 }
@@ -117,8 +124,11 @@ func (c *Condition) Fields() []string { return c.fields }
 func (c *Condition) Intervals() []string { return c.intervals }
 
 // Backtestable reports whether the rule can be replayed on daily candles:
-// it must not read intraday indicators.
+// it must not read intraday indicators or news.
 func (c *Condition) Backtestable() bool {
+	if c.kind == KindNews {
+		return false
+	}
 	for _, ref := range c.indicators {
 		if ref.Interval != DailyInterval {
 			return false
@@ -189,6 +199,15 @@ func (n *node) eval(results []bool) bool {
 }
 
 func (c *Condition) classify() error {
+	if c.readsNews() {
+		for _, op := range c.operands {
+			if _, isNews := op.(news); !isNews {
+				return fmt.Errorf("condition: a news rule compares news operands with constants only, but it also reads %s; put that in a separate rule", op.Key())
+			}
+		}
+		c.kind = KindNews
+		return nil
+	}
 	intraday := ""
 	daily := len(c.fields) > 0
 	seen := map[string]bool{}
@@ -212,6 +231,15 @@ func (c *Condition) classify() error {
 		c.kind = KindDaily
 	}
 	return nil
+}
+
+func (c *Condition) readsNews() bool {
+	for _, op := range c.operands {
+		if _, isNews := op.(news); isNews {
+			return true
+		}
+	}
+	return false
 }
 
 type parser struct {
