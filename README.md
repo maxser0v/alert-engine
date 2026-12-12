@@ -22,9 +22,29 @@ Checks: `go test -race ./...`, `gofmt -l .`, `golangci-lint run`, public evals:
 
 ## Levels
 
-<!-- filled in at the end of the day -->
+All nine levels are implemented. Each one was checked against the real Twelve Data API on 2026-12-12.
+Public evals scored 15/15 for levels 1–3. The case-by-case checklist is in [docs/GOTCHAS.md](docs/GOTCHAS.md)
+and the measurements are in [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 
-- **8. News and earnings.** Earnings go through `field` in daily rules, e.g.
+- **1. Daily data.** Rules on price and indicators over daily candles, `all`/`any` nested to any depth,
+  `backtest?days=N`. Only closed candles count. Daily indicator values come from the API, so they
+  match it exactly. Public daily evals: 13/13.
+- **2. Stream.** Prices come from the Twelve Data WebSocket (heartbeat every 10 s, reconnect with
+  backoff), one alert per crossing. Public stream evals: 9/9.
+- **3. Restart.** After `kill -9` the rules, rule states and `EVAL:` candles are reloaded from SQLite,
+  and the engine was back with a live stream in 4 s. No alert repeated. Public restart evals R01–R03: 3/3.
+- **4. Indicators on the stream.** Candles are built from ticks. `sma`, `ema`, `rsi`, `macd`,
+  `bbands` and `roc` are computed incrementally and warmed up from `/time_series` (≥ 10× the period).
+  Live they matched the API to 0.000% on BTC/USD and EUR/USD, 1min.
+- **5. Stream at scale.** Test with 3,600 rules, 300 users and 600 symbols: p99 latency 0.22 ms,
+  ~100 MB RSS, 0 duplicates. The 500 symbols with the most rules are subscribed (the key's
+  WebSocket limit).
+- **6. Fundamentals.** `field` paths into any endpoint (`statistics`, `earnings`, `income_statement`, …).
+  A missing path makes the comparison false. Public fundamentals evals: 3/3.
+- **7. Thousands of instruments under load.** Test with 4,000 daily rules over 1,000 US stocks: all
+  evaluated in 86 s using 744 credits, peak 610/min, data from the last trading day. On `429` the
+  engine waits for the next minute.
+- **8. News and earnings.** Earnings go through `field` in daily rules, e.g. Earnings go through `field` in daily rules, e.g.
   `{"left": {"field": "earnings.earnings.0.surprise_prc"}, "op": "gt", "right": {"value": 5}}`.
   News: Twelve Data has no news endpoint, so the source is `/press_releases` (per-symbol news wire
   items, 1 credit for the newest 10). A news rule uses the `news` operand, optionally filtered by
@@ -32,6 +52,9 @@ Checks: `go test -race ./...`, `gofmt -l .`, `golangci-lint run`, public evals:
   `{"left": {"news": {"contains": "merger"}}, "op": "gt", "right": {"value": 0}}` (or `{"news": {}}`
   for every item). It fires once per matching item; the alert's `news` field carries the headline.
   Items published up to 24 h before the rule was created count as fresh; older ones never fire.
+- **9. UI.** `GET /` is a trader page with rule templates (price cross, RSI, earnings surprise, fresh
+  news), the active rules, and a live feed of fired alerts. `GET /openapi.json` describes the API and
+  the rule schema for agents.
 
 ## Layout
 
@@ -95,13 +118,14 @@ rule fires for every matching item.
 
 - `triggered_at` is the time of the tick: the tick's `timestamp` for `EVAL:` ticks, the candle's date for
   daily and backtest alerts.
-- Live WebSocket prices: Twelve Data stamps each price with the start of its minute (every price received
-  at 09:13:28–34 carries 09:13:00), so the stamp only names the minute. `triggered_at` is the time the
-  engine received the price, kept inside the provider's minute: up to 2 s late counts as the end of that
-  minute (the price stays in its own candle); a stamp more than ~62 s old is stale and the receive time
-  wins. The same time builds candles, so streamed indicators match the API.
-- `detected_at` is the wall-clock time the rule fired, so `detected_at − triggered_at` is the engine's own
-  latency: p99 0.22 ms live (docs/PERFORMANCE.md). It excludes the network path from Twelve Data.
+- Live WebSocket prices (as the organizers specified): the price's `timestamp` is the minute it belongs to,
+  not the moment of the price (every price received at 09:13:28–34 carries 09:13:00). The moment is when
+  the event arrives, so `triggered_at` is the arrival time. Candles use the provider's minute. A price
+  for an older minute than the symbol's latest is a correction: it replaces that closed candle's close
+  (unless the candle already holds a later price) and the indicators are recomputed from the stored
+  candles; it is not the current `price`.
+- `detected_at` is the wall-clock time the rule fired, so `detected_at − triggered_at` is the latency
+  measured from the moment the price arrived: p99 0.22 ms live (docs/PERFORMANCE.md). It excludes the network path from Twelve Data.
 
 ## How credits are spent
 

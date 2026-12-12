@@ -37,10 +37,14 @@ const (
 )
 
 // Tick is one price update. It matches twelvedata.Tick field for field.
+// Time is the moment of the price (triggered_at). Minute is the time the
+// price belongs to for candles; zero means Time, as for eval ticks. A Minute
+// older than the symbol's latest corrects a closed candle's close.
 type Tick struct {
 	Symbol string
 	Price  float64
 	Time   time.Time
+	Minute time.Time
 }
 
 // AlertStore is what the service needs from the alerts repository.

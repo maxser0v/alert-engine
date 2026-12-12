@@ -70,11 +70,12 @@ type ruleEntry struct {
 // symbolState is everything one shard knows about one symbol. Only the
 // owning shard goroutine touches it. It is also the condition.Env.
 type symbolState struct {
-	name     string
-	live     bool
-	lastTime time.Time
-	price    float64
-	hasPrice bool
+	name       string
+	live       bool
+	lastTime   time.Time // moment of the latest tick
+	lastMinute time.Time // candle time of the latest non-correction tick
+	price      float64
+	hasPrice   bool
 
 	series   []*series
 	restored map[string]seriesSnapshot // persisted series not yet attached
@@ -191,13 +192,26 @@ func (sh *shard) onBatch(b *batchMsg) {
 }
 
 // onTick is the hot path: candles first, then every rule on the symbol.
+// A tick for an older minute than the latest one is a correction: it fixes
+// the close of a closed candle (and the indicators built on it) but is not
+// the current price.
 func (sh *shard) onTick(sym *symbolState, t Tick) {
 	if !sym.lastTime.IsZero() && t.Time.Before(sym.lastTime) {
 		return // duplicate or out-of-order live tick
 	}
-	sym.lastTime, sym.price, sym.hasPrice, sym.dirty = t.Time, t.Price, true, true
+	minute := t.Minute
+	if minute.IsZero() {
+		minute = t.Time
+	}
+	correction := !sym.lastMinute.IsZero() && minute.Before(sym.lastMinute)
+	sym.lastTime, sym.dirty = t.Time, true
+	if !correction {
+		sym.lastMinute, sym.price, sym.hasPrice = minute, t.Price, true
+	}
 	for _, ser := range sym.series {
-		ser.update(t.Time, t.Price)
+		if ser.update(minute, t.Price) {
+			ser.rebuildInstances(sh.svc.cfg.Logger)
+		}
 	}
 	for _, e := range sym.entries {
 		sh.step(sym, e, t)

@@ -22,11 +22,14 @@ const (
 	dialTimeout       = 10 * time.Second
 )
 
-// Tick is one real-time price.
+// Tick is one real-time price. Twelve Data stamps a stream price with the
+// minute it belongs to, not the moment of the price (every price received at
+// 09:13:28–09:13:34 carried 09:13:00). The moment is when the event arrives.
 type Tick struct {
 	Symbol string
 	Price  float64
-	Time   time.Time
+	Time   time.Time // when the price arrived: the moment of the price
+	Minute time.Time // the minute the price belongs to (zero if not sent)
 }
 
 // Stream keeps one WebSocket to Twelve Data alive and reports every price.
@@ -288,7 +291,7 @@ func (s *Stream) handle(data []byte) {
 		s.mu.Lock()
 		s.lastTick = now
 		s.mu.Unlock()
-		s.onTick(Tick{Symbol: m.Symbol, Price: price, Time: tickTime(m.Timestamp, now)})
+		s.onTick(Tick{Symbol: m.Symbol, Price: price, Time: now.UTC(), Minute: providerMinute(m.Timestamp)})
 	case "subscribe-status":
 		s.recordSubscribeStatus(m)
 	}
@@ -346,33 +349,12 @@ func (s *Stream) scrub(msg string) string {
 	return strings.ReplaceAll(msg, s.apiKey, "REDACTED")
 }
 
-// tickTime picks the time of a live price. Twelve Data stamps stream prices
-// with the start of their minute (every price received at 09:13:28–09:13:34
-// carried 09:13:00), so the receive time is the precise one:
-//   - inside the provider's minute: the receive time;
-//   - up to lateGrace after that minute: the end of that minute, so a price
-//     that was in flight at the boundary stays in its own candle;
-//   - later than that: the provider's stamp is stale (BCH/USD prices arrived
-//     ~90 s behind their stamp), so the receive time again;
-//   - before the provider's stamp (our clock is behind): the provider's stamp.
-func tickTime(providerUnix int64, received time.Time) time.Time {
-	const lateGrace = 2 * time.Second
-	received = received.UTC()
-	if providerUnix <= 0 {
-		return received
+// providerMinute turns the provider's unix stamp into a time; zero if absent.
+func providerMinute(unix int64) time.Time {
+	if unix <= 0 {
+		return time.Time{}
 	}
-	provider := time.Unix(providerUnix, 0).UTC()
-	age := received.Sub(provider)
-	switch {
-	case age < 0:
-		return provider
-	case age < time.Minute:
-		return received
-	case age < time.Minute+lateGrace:
-		return provider.Add(time.Minute - time.Millisecond)
-	default:
-		return received
-	}
+	return time.Unix(unix, 0).UTC()
 }
 
 // Refused returns, sorted, the symbols the server declined to subscribe,

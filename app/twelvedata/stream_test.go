@@ -133,8 +133,8 @@ func TestStreamSubscribesAndDeliversTicks(t *testing.T) {
 		t.Fatalf("first message %+v", m)
 	}
 	tk := <-ticks
-	// The provider time is long past (a stale stamp), so the receive time is used (see tickTime).
-	if tk.Symbol != "BTC/USD" || tk.Price != 43000.5 || time.Since(tk.Time) > time.Minute {
+	// Time is when the price arrived; Minute is the provider's stamp.
+	if tk.Symbol != "BTC/USD" || tk.Price != 43000.5 || time.Since(tk.Time) > time.Minute || tk.Minute.Unix() != 1765537200 {
 		t.Fatalf("tick %+v", tk)
 	}
 	select {
@@ -223,25 +223,12 @@ func waitConnected(t *testing.T, st *Stream) {
 	t.Fatal("never connected")
 }
 
-func TestTickTimeUsesReceiveTimeInsideProviderMinute(t *testing.T) {
-	minute := time.Date(2026, 12, 12, 9, 13, 0, 0, time.UTC)
-	tests := []struct {
-		name     string
-		received time.Time
-		want     time.Time
-	}{
-		{"inside the minute", minute.Add(28337 * time.Millisecond), minute.Add(28337 * time.Millisecond)},
-		{"clock behind provider", minute.Add(-2 * time.Second), minute},
-		{"just after the minute", minute.Add(61 * time.Second), minute.Add(time.Minute - time.Millisecond)},
-		{"stale provider stamp", minute.Add(92 * time.Second), minute.Add(92 * time.Second)},
+func TestProviderMinute(t *testing.T) {
+	if got := providerMinute(1765537200); !got.Equal(time.Date(2025, 12, 12, 11, 0, 0, 0, time.UTC)) {
+		t.Errorf("got %s", got)
 	}
-	for _, tt := range tests {
-		if got := tickTime(minute.Unix(), tt.received); !got.Equal(tt.want) {
-			t.Errorf("%s: got %s, want %s", tt.name, got, tt.want)
-		}
-	}
-	if got := tickTime(0, minute); !got.Equal(minute) {
-		t.Errorf("no provider time: got %s", got)
+	if got := providerMinute(0); !got.IsZero() {
+		t.Errorf("no stamp: got %s, want zero", got)
 	}
 }
 

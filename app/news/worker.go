@@ -211,9 +211,8 @@ func (s *Service) emit(r *rules.Rule, symbol string, item twelvedata.PressReleas
 }
 
 // triggerTime is the item's publication time plus a sub-millisecond offset
-// derived from its ID. Several releases often share one minute, and the
-// alerts table keeps one alert per (rule, symbol, triggered_at); the offset
-// keeps them apart and is the same on every poll.
+// derived from its ID. Several releases often share one minute; the offset
+// keeps their alerts distinct and ordered, and is the same on every poll.
 func triggerTime(item twelvedata.PressRelease) time.Time {
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(item.ID))

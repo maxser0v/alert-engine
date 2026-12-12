@@ -21,10 +21,13 @@ const (
 var evalIntervals = []string{"1min", "5min", "15min", "30min", "1h"}
 
 // closedCandle is a finished candle: its start (unix seconds) and its close.
-// Only closes matter, every stream indicator is built from them.
+// Only closes matter, every stream indicator is built from them. last is the
+// time (unix seconds) of the price that set the close, 0 if unknown (API
+// history), so a correction never replaces a newer close with an older one.
 type closedCandle struct {
 	start int64
 	close float64
+	last  int64
 }
 
 // candleRing keeps the newest closed candles, oldest first, in a fixed budget.
@@ -54,6 +57,9 @@ func (r *candleRing) push(c closedCandle) {
 	r.buf[r.head] = c
 	r.head = (r.head + 1) % len(r.buf)
 }
+
+// set replaces the i-th candle counted from the oldest.
+func (r *candleRing) set(i int, c closedCandle) { r.buf[(r.head+i)%len(r.buf)] = c }
 
 // ordered returns a copy of the candles, oldest first.
 func (r *candleRing) ordered() []closedCandle {
@@ -129,6 +135,7 @@ type series struct {
 	hasOpen   bool
 	openStart time.Time
 	openClose float64
+	openLast  time.Time // time of the price that set openClose
 
 	ring  candleRing
 	insts map[string]*instance // by IndicatorRef.Instance
@@ -146,10 +153,12 @@ func newSeries(interval string, dur time.Duration) *series {
 	return &series{interval: interval, dur: dur, insts: map[string]*instance{}, ring: candleRing{max: minRingSize}}
 }
 
-// update feeds one tick. A candle closes when the first tick of a later
-// interval arrives; empty intervals in between get no candle.
-func (s *series) update(t time.Time, price float64) {
-	start := t.Truncate(s.dur)
+// update feeds one price for the time it belongs to. A candle closes when the
+// first price of a later interval arrives; empty intervals in between get no
+// candle. A price for an earlier interval corrects that closed candle's
+// close; update then reports true and the indicators must be rebuilt.
+func (s *series) update(at time.Time, price float64) (corrected bool) {
+	start := at.Truncate(s.dur)
 	switch {
 	case !s.hasOpen:
 		s.hasOpen, s.openStart = true, start
@@ -157,13 +166,46 @@ func (s *series) update(t time.Time, price float64) {
 		s.closeOpen()
 		s.openStart = start
 	case start.Before(s.openStart):
-		return
+		return s.correct(start.Unix(), at.Unix(), price)
+	case at.Before(s.openLast):
+		return false // an older minute inside the open candle: its close is newer
 	}
-	s.openClose = price
+	s.openClose, s.openLast = price, at
+	return false
+}
+
+// correct sets the close of the closed candle that starts at start to a late
+// price for at (both unix seconds). A candle that already holds a later price
+// keeps it. A minute with no candle yet, newer than every closed one, gets
+// its candle; older missing ones are left alone.
+func (s *series) correct(start, at int64, price float64) bool {
+	c := closedCandle{start: start, close: price, last: at}
+	n := s.ring.len()
+	if last, ok := s.ring.last(); !ok || last.start < start {
+		s.ring.push(c)
+		s.unsaved = true
+		return true
+	}
+	for i := n - 1; i >= 0; i-- {
+		old := s.ring.at(i)
+		if old.start > start {
+			continue
+		}
+		if old.start < start || old.last > at {
+			return false
+		}
+		s.ring.set(i, c)
+		s.unsaved = true
+		return true
+	}
+	return false
 }
 
 func (s *series) closeOpen() {
 	c := closedCandle{start: s.openStart.Unix(), close: s.openClose}
+	if !s.openLast.IsZero() {
+		c.last = s.openLast.Unix()
+	}
 	if last, ok := s.ring.last(); ok && last.start >= c.start {
 		return // a warm-up merge already holds this candle
 	}
@@ -200,8 +242,10 @@ type seriesSnapshot struct {
 	HasOpen   bool      `json:"has_open"`
 	OpenStart time.Time `json:"open_start"`
 	OpenClose float64   `json:"open_close"`
+	OpenLast  time.Time `json:"open_last"`
 	Starts    []int64   `json:"starts"`
 	Closes    []float64 `json:"closes"`
+	Lasts     []int64   `json:"lasts,omitempty"` // missing in older snapshots
 }
 
 // snapshot copies the open candle and the newest keep closed ones (all when keep <= 0).
@@ -213,25 +257,29 @@ func (s *series) snapshot(keep int) seriesSnapshot {
 		skip = n - keep
 	}
 	snap := seriesSnapshot{
-		HasOpen: s.hasOpen, OpenStart: s.openStart, OpenClose: s.openClose,
-		Starts: make([]int64, 0, n-skip), Closes: make([]float64, 0, n-skip),
+		HasOpen: s.hasOpen, OpenStart: s.openStart, OpenClose: s.openClose, OpenLast: s.openLast,
+		Starts: make([]int64, 0, n-skip), Closes: make([]float64, 0, n-skip), Lasts: make([]int64, 0, n-skip),
 	}
 	for i := skip; i < n; i++ {
 		c := s.ring.at(i)
 		snap.Starts = append(snap.Starts, c.start)
 		snap.Closes = append(snap.Closes, c.close)
+		snap.Lasts = append(snap.Lasts, c.last)
 	}
 	return snap
 }
 
 func (s *series) restore(snap seriesSnapshot) {
-	s.hasOpen, s.openStart, s.openClose = snap.HasOpen, snap.OpenStart, snap.OpenClose
+	s.hasOpen, s.openStart, s.openClose, s.openLast = snap.HasOpen, snap.OpenStart, snap.OpenClose, snap.OpenLast
 	if len(snap.Starts) != len(snap.Closes) {
 		return
 	}
 	candles := make([]closedCandle, len(snap.Starts))
 	for i := range candles {
 		candles[i] = closedCandle{start: snap.Starts[i], close: snap.Closes[i]}
+		if len(snap.Lasts) == len(snap.Starts) {
+			candles[i].last = snap.Lasts[i]
+		}
 	}
 	s.ring.reset(candles)
 }
