@@ -37,8 +37,8 @@ func TestDailyIndicatorOutputs(t *testing.T) {
 		`{"name":"rsi","interval":"1day","time_period":14}`:         "",
 		`{"name":"macd","interval":"1day"}`:                         "",
 		`{"name":"macd","interval":"1day","output":"macd_signal"}`:  "macd_signal",
-		`{"name":"bbands","interval":"1day","ma_type":"ema"}`:       "middle_band",
-		`{"name":"bbands","interval":"1day","output":"upper_band"}`: "upper_band",
+		`{"name":"bbands","interval":"1day","ma_type":"ema"}`:       "upper_band",
+		`{"name":"bbands","interval":"1day","output":"lower_band"}`: "lower_band",
 		`{"name":"stoch","interval":"1day"}`:                        "slow_k",
 		`{"name":"aroon","interval":"1day","output":"aroon_up"}`:    "aroon_up",
 		`{"name":"dpo","interval":"1day","centered":true}`:          "",
@@ -84,5 +84,28 @@ func TestPublicCasesStillParse(t *testing.T) {
 				t.Errorf("%s: %v", c.ID, err)
 			}
 		}
+	}
+}
+
+// Without "output" a multi-line indicator reads its first line, as the task
+// spec says: macd for macd, upper_band for bbands.
+func TestStreamIndicatorOutputs(t *testing.T) {
+	cases := map[string]string{
+		`{"name":"macd","interval":"5min"}`:                         "macd",
+		`{"name":"bbands","interval":"5min"}`:                       "upper_band",
+		`{"name":"bbands","interval":"1min","output":"lower_band"}`: "lower_band",
+	}
+	for ind, want := range cases {
+		c, err := Parse(dailyCond(ind))
+		if err != nil {
+			t.Errorf("%s: %v", ind, err)
+			continue
+		}
+		if got := c.Indicators()[0].Output; got != want {
+			t.Errorf("%s: output %q, want %q", ind, got, want)
+		}
+	}
+	if _, err := Parse(dailyCond(`{"name":"bbands","interval":"5min","output":"top"}`)); err == nil {
+		t.Error("unknown output accepted")
 	}
 }

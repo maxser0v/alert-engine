@@ -391,7 +391,7 @@ const INDICATORS = {
   rsi: { period: 14, outputs: [] },
   roc: { period: 9, outputs: [] },
   macd: { period: null, outputs: ["macd", "macd_signal", "macd_hist"] },
-  bbands: { period: 20, outputs: ["middle_band", "upper_band", "lower_band"] },
+  bbands: { period: 20, outputs: ["upper_band", "middle_band", "lower_band"] },
 };
 
 const newValue = (v = "") => ({ kind: "value", value: String(v) });

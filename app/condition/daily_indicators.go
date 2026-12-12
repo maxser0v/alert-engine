@@ -38,10 +38,10 @@ var apiIndicators = func() map[string]apiIndicator {
 }()
 
 // dailyDefaultOutputs picks the output of a multi-line indicator when the
-// rule names none, the same line as on the stream (bbands → middle_band).
+// rule names none, the same line as on the stream (bbands → upper_band, as the task spec says).
 // Other multi-line indicators must name their output.
 var dailyDefaultOutputs = map[string]string{
-	"bbands":   "middle_band",
+	"bbands":   "upper_band",
 	"keltner":  "middle_line",
 	"macdext":  "macd",
 	"stoch":    "slow_k",

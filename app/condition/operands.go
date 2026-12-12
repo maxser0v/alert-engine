@@ -196,7 +196,7 @@ var streamSpecs = map[string]streamSpec{
 	"rsi":    {defaults: map[string]string{"time_period": "14"}, ints: []string{"time_period"}, outputs: []string{"rsi"}},
 	"roc":    {defaults: map[string]string{"time_period": "9"}, ints: []string{"time_period"}, outputs: []string{"roc"}},
 	"macd":   {defaults: map[string]string{"fast_period": "12", "slow_period": "26", "signal_period": "9"}, ints: []string{"fast_period", "slow_period", "signal_period"}, outputs: []string{"macd", "macd_signal", "macd_hist"}},
-	"bbands": {defaults: map[string]string{"time_period": "20", "sd": "2", "ma_type": "SMA"}, ints: []string{"time_period"}, floats: []string{"sd"}, outputs: []string{"middle_band", "upper_band", "lower_band"}},
+	"bbands": {defaults: map[string]string{"time_period": "20", "sd": "2", "ma_type": "SMA"}, ints: []string{"time_period"}, floats: []string{"sd"}, outputs: []string{"upper_band", "middle_band", "lower_band"}},
 }
 
 // StreamIndicatorNames lists the indicators available on intraday intervals.

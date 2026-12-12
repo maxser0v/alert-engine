@@ -833,7 +833,7 @@
           },
           "output": {
             "type": "string",
-            "description": "Which value to read. macd: macd (default), macd_signal, macd_hist. bbands: middle_band (default), upper_band, lower_band. 1day only: keltner middle_line, stoch slow_k, stochf/stochrsi fast_k, macdext macd by default; other indicators with several outputs (e.g. aroon) must name one. Single-value indicators: omit it."
+            "description": "Which value to read. macd: macd (default), macd_signal, macd_hist. bbands: upper_band (default), middle_band, lower_band. 1day only: keltner middle_line, stoch slow_k, stochf/stochrsi fast_k, macdext macd by default; other indicators with several outputs (e.g. aroon) must name one. Single-value indicators: omit it."
           }
         },
         "description": "On intraday intervals the engine builds candles from ticks and computes the indicator on the latest closed candle. Extra properties are passed as Twelve Data parameters for 1day indicators."
