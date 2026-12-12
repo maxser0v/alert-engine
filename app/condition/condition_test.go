@@ -138,3 +138,59 @@ func TestKindAndRefs(t *testing.T) {
 		t.Fatalf("defaults not filled: %q", got)
 	}
 }
+
+type newsEnv struct {
+	fakeEnv
+	item NewsItem
+}
+
+func (e *newsEnv) News() NewsItem { return e.item }
+
+func TestNewsOperand(t *testing.T) {
+	c := mustParse(t, `{"any":[
+		{"left":{"news":{"contains":"Earnings"}},"op":"gt","right":{"value":0}},
+		{"left":{"news":{"contains":"merger"}},"op":"gt","right":{"value":0}}]}`)
+	if c.Kind() != KindNews || c.Backtestable() {
+		t.Fatalf("kind = %s, backtestable = %v", c.Kind(), c.Backtestable())
+	}
+	for _, tt := range []struct {
+		title string
+		want  bool
+	}{
+		{"ACME reports third-quarter EARNINGS", true},
+		{"ACME and Beta announce merger", true},
+		{"ACME opens a new office", false},
+	} {
+		var st State
+		fire, _ := c.Step(&newsEnv{item: NewsItem{Title: tt.title}}, &st)
+		if fire != tt.want {
+			t.Errorf("title %q: fire = %v, want %v", tt.title, fire, tt.want)
+		}
+	}
+	// Engines without news see the operand as missing: never true.
+	var st State
+	if fire, _ := c.Step(&fakeEnv{}, &st); fire {
+		t.Fatal("news rule fired without news")
+	}
+	if got := c.Values(&newsEnv{item: NewsItem{Title: "merger"}}); got["news(contains=merger)"] != 1 || got["news(contains=earnings)"] != 0 {
+		t.Fatalf("values = %v", got)
+	}
+}
+
+func TestNewsParseErrors(t *testing.T) {
+	tests := []struct {
+		cond string
+		want string
+	}{
+		{`{"left":{"news":{"keyword":"x"}},"op":"gt","right":{"value":0}}`, `unknown parameter "keyword"`},
+		{`{"left":{"news":{"contains":""}},"op":"gt","right":{"value":0}}`, "condition.left.news.contains: must be a non-empty string"},
+		{`{"left":{"news":"earnings"},"op":"gt","right":{"value":0}}`, "condition.left.news: must be an object"},
+		{`{"all":[{"left":{"news":{}},"op":"gt","right":{"value":0}},{"left":{"price":{}},"op":"gt","right":{"value":1}}]}`, "also reads price"},
+	}
+	for _, tt := range tests {
+		_, err := Parse(json.RawMessage(tt.cond))
+		if err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("Parse(%s) error = %v, want it to contain %q", tt.cond, err, tt.want)
+		}
+	}
+}

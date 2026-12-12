@@ -36,6 +36,7 @@ type alertRow struct {
 	id, ruleID, symbol  string
 	triggered, detected int64 // unix nanoseconds
 	vals                string
+	news                sql.NullString // the news item behind a news alert, as JSON
 }
 
 type ruleStateRow struct{ ruleID, symbol, state string }
@@ -145,9 +146,17 @@ func (r *Repository) encode(c Change) queued {
 		if id == "" {
 			id = newAlertID()
 		}
+		var news sql.NullString
+		if a.News != nil {
+			if raw, err := json.Marshal(a.News); err != nil {
+				r.log.Error("alert news not encodable, storing none", "rule_id", a.RuleID, "err", err)
+			} else {
+				news = sql.NullString{String: string(raw), Valid: true}
+			}
+		}
 		it.alert = &alertRow{id: id, ruleID: a.RuleID, symbol: a.Symbol,
 			triggered: a.TriggeredAt.UTC().UnixNano(), detected: a.DetectedAt.UTC().UnixNano(),
-			vals: string(vals)}
+			vals: string(vals), news: news}
 	}
 	if rs := c.RuleState; rs != nil {
 		if state, err := json.Marshal(rs.State); err != nil {
@@ -226,8 +235,8 @@ func (r *Repository) execBatch(ctx context.Context, batch []queued) error {
 	symbolStates := map[string]*symbolRow{}
 	for _, it := range batch {
 		if a := it.alert; a != nil {
-			// Arguments: id, symbol, triggered, detected, vals, rule_id.
-			if _, err := st.alert.ExecContext(ctx, a.id, a.symbol, a.triggered, a.detected, a.vals, a.ruleID); err != nil {
+			// Arguments: id, symbol, triggered, detected, vals, news, rule_id.
+			if _, err := st.alert.ExecContext(ctx, a.id, a.symbol, a.triggered, a.detected, a.vals, a.news, a.ruleID); err != nil {
 				return err
 			}
 		}
@@ -291,8 +300,8 @@ func prepareStatements(ctx context.Context, conn *sql.Conn) (*statements, error)
 	// The user comes from the rule row, and no row means the rule was deleted:
 	// then nothing is inserted.
 	s.alert, err = conn.PrepareContext(ctx, `INSERT INTO alerts
-		(alert_id, user_id, rule_id, symbol, triggered_at, detected_at, vals)
-		SELECT ?, user_id, rule_id, ?, ?, ?, ? FROM rules WHERE rule_id = ?`)
+		(alert_id, user_id, rule_id, symbol, triggered_at, detected_at, vals, news)
+		SELECT ?, user_id, rule_id, ?, ?, ?, ?, ? FROM rules WHERE rule_id = ?`)
 	if err != nil {
 		return nil, err
 	}
@@ -331,7 +340,7 @@ func newAlertID() string {
 // List returns a user's alerts with detected_at >= since, oldest first.
 func (r *Repository) List(ctx context.Context, userID string, since time.Time) ([]Alert, error) {
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT alert_id, rule_id, symbol, triggered_at, detected_at, vals FROM alerts
+		`SELECT alert_id, rule_id, symbol, triggered_at, detected_at, vals, news FROM alerts
 		 WHERE user_id = ? AND detected_at >= ? ORDER BY detected_at, alert_id`,
 		userID, since.UTC().UnixNano())
 	if err != nil {
@@ -345,8 +354,9 @@ func (r *Repository) List(ctx context.Context, userID string, since time.Time) (
 			a                   Alert
 			triggered, detected int64
 			vals                string
+			news                sql.NullString
 		)
-		if err := rows.Scan(&a.ID, &a.RuleID, &a.Symbol, &triggered, &detected, &vals); err != nil {
+		if err := rows.Scan(&a.ID, &a.RuleID, &a.Symbol, &triggered, &detected, &vals, &news); err != nil {
 			return nil, err
 		}
 		a.UserID = userID
@@ -354,6 +364,12 @@ func (r *Repository) List(ctx context.Context, userID string, since time.Time) (
 		a.DetectedAt = time.Unix(0, detected).UTC()
 		if err := json.Unmarshal([]byte(vals), &a.Values); err != nil {
 			return nil, fmt.Errorf("alert %s: bad values JSON: %w", a.ID, err)
+		}
+		if news.Valid {
+			a.News = &News{}
+			if err := json.Unmarshal([]byte(news.String), a.News); err != nil {
+				return nil, fmt.Errorf("alert %s: bad news JSON: %w", a.ID, err)
+			}
 		}
 		out = append(out, a)
 	}

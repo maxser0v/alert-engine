@@ -14,7 +14,8 @@ import (
 // Operand is one side of a comparison.
 //
 // To add an operand, write its type and parser here and add one entry to
-// operandParsers. If it needs a new kind of data, add a method to Env.
+// operandParsers. If it needs a new kind of data, add a method to Env (or,
+// for data only one engine has, an optional interface such as NewsEnv).
 type Operand interface {
 	// Key names the operand in an alert's values, e.g. "price" or "rsi(5min,time_period=14)".
 	Key() string
@@ -29,6 +30,7 @@ var operandParsers = map[string]operandParser{
 	"price":     parsePrice,
 	"indicator": parseIndicator,
 	"field":     parseField,
+	"news":      parseNews,
 }
 
 // OperandNames lists the supported operands, sorted.
@@ -95,6 +97,66 @@ func parseField(path string, body json.RawMessage) (Operand, error) {
 		return nil, fmt.Errorf(`%s: %q is not "<endpoint>.<path>"; use dot-separated keys and array indexes, e.g. "earnings.earnings.0.surprise_prc"`, path, s)
 	}
 	return field{path: s}, nil
+}
+
+// --- news ---
+
+// NewsItem is one news item (a press release) a news rule is evaluated on.
+type NewsItem struct {
+	ID          string
+	Title       string
+	Source      string
+	PublishedAt time.Time
+}
+
+// NewsEnv is the Env of the news engine: each evaluation is one news item.
+// Other engines have no news, so news operands read as missing there.
+type NewsEnv interface {
+	News() NewsItem
+}
+
+// news is 1 when the item being evaluated matches the filter, else 0. A news
+// rule is written as a comparison, e.g. {"left": {"news": {}}, "op": "gt",
+// "right": {"value": 0}}, and fires once per matching item.
+type news struct {
+	contains string // lower-case substring of the title; "" = any item
+}
+
+func (n news) Key() string {
+	if n.contains == "" {
+		return "news"
+	}
+	return "news(contains=" + n.contains + ")"
+}
+
+func (n news) Eval(env Env) (float64, bool) {
+	ne, ok := env.(NewsEnv)
+	if !ok {
+		return 0, false
+	}
+	if strings.Contains(strings.ToLower(ne.News().Title), n.contains) {
+		return 1, true
+	}
+	return 0, true
+}
+
+func parseNews(path string, body json.RawMessage) (Operand, error) {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(body, &obj); err != nil || obj == nil {
+		return nil, fmt.Errorf(`%s: must be an object: {} for any news item, or {"contains": "earnings"} to match words in the title`, path)
+	}
+	n := news{}
+	for k, raw := range obj {
+		if k != "contains" {
+			return nil, fmt.Errorf(`%s: unknown parameter %q; the only parameter is "contains", e.g. {"contains": "earnings"}`, path, k)
+		}
+		var s string
+		if err := json.Unmarshal(raw, &s); err != nil || strings.TrimSpace(s) == "" || len(s) > 100 {
+			return nil, fmt.Errorf(`%s.contains: must be a non-empty string of at most 100 characters, e.g. "earnings"`, path)
+		}
+		n.contains = strings.ToLower(strings.TrimSpace(s))
+	}
+	return n, nil
 }
 
 // --- indicator ---

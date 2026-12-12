@@ -21,7 +21,8 @@ CREATE TABLE IF NOT EXISTS alerts (
     symbol       TEXT NOT NULL,
     triggered_at INTEGER NOT NULL,
     detected_at  INTEGER NOT NULL,
-    vals         TEXT NOT NULL
+    vals         TEXT NOT NULL,
+    news         TEXT
 );
 CREATE INDEX IF NOT EXISTS alerts_user_detected ON alerts (user_id, detected_at);
 

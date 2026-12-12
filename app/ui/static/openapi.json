@@ -3,7 +3,7 @@
   "info": {
     "title": "Alert engine API",
     "version": "1.0.0",
-    "description": "Create rules over market data and get exactly one alert each time a rule's condition becomes true.\n\nSemantics: a rule fires when its condition turns true and re-arms only after it has been false. State is tracked per (rule, symbol). crosses_above / crosses_below need a previous value, so they never fire on the first tick or candle. Indicators are computed on closed candles; price is the latest tick. Rules with only price and intraday indicators (1min..1h) are kind 'stream' and run on every tick; rules using 1day indicators or fundamentals 'field' operands are kind 'daily' and run once per closed daily candle. Price-only rules and daily rules can be backtested; rules with intraday indicators cannot. Times are RFC 3339 UTC. Every 400 explains what to fix."
+    "description": "Create rules over market data and get exactly one alert each time a rule's condition becomes true.\n\nSemantics: a rule fires when its condition turns true and re-arms only after it has been false. State is tracked per (rule, symbol). crosses_above / crosses_below need a previous value, so they never fire on the first tick or candle. Indicators are computed on closed candles; price is the latest tick. Rules with only price and intraday indicators (1min..1h) are kind 'stream' and run on every tick; rules using 1day indicators or fundamentals 'field' operands are kind 'daily' and run once per closed daily candle; rules with 'news' operands are kind 'news' and fire once per new press release of the symbol (e.g. {\"left\": {\"news\": {}}, \"op\": \"gt\", \"right\": {\"value\": 0}}). Price-only rules and daily rules can be backtested; rules with intraday indicators and news rules cannot. Times are RFC 3339 UTC. Every 400 explains what to fix."
   },
   "servers": [
     {
@@ -347,7 +347,7 @@
         ],
         "operationId": "backtestRule",
         "summary": "What the rule would have fired on over the last N trading days",
-        "description": "Only for rules without intraday indicators (price-only or daily rules). Uses closed daily candles; a 'field' operand has the same value on every day. Returns 400 for rules with intraday indicators.",
+        "description": "Only for rules without intraday indicators (price-only or daily rules). Uses closed daily candles; a 'field' operand has the same value on every day. Returns 400 for rules with intraday indicators and for news rules (they fire on live news only).",
         "parameters": [
           {
             "name": "days",
@@ -595,9 +595,10 @@
                 "type": "string",
                 "enum": [
                   "stream",
-                  "daily"
+                  "daily",
+                  "news"
                 ],
-                "description": "stream: price and intraday indicators, runs on every tick. daily: 1day indicators or fields, runs once per closed daily candle."
+                "description": "stream: price and intraday indicators, runs on every tick. daily: 1day indicators or fields, runs once per closed daily candle. news: news operands, runs once per new press release."
               },
               "created_at": {
                 "type": "string",
@@ -697,6 +698,9 @@
           },
           {
             "$ref": "#/components/schemas/FieldOperand"
+          },
+          {
+            "$ref": "#/components/schemas/NewsOperand"
           }
         ]
       },
@@ -870,6 +874,30 @@
               "type": "number"
             },
             "description": "Operand values at firing, keyed e.g. price, rsi(5min,time_period=14)."
+          },
+          "news": {
+            "type": "object",
+            "description": "Only on alerts of news rules: the item that fired it. triggered_at is its publication time plus a sub-millisecond offset derived from the item ID, so items published in the same minute stay distinct alerts.",
+            "required": [
+              "id",
+              "title",
+              "published_at"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "source": {
+                "type": "string"
+              },
+              "published_at": {
+                "type": "string",
+                "format": "date-time"
+              }
+            }
           }
         }
       },
@@ -917,6 +945,38 @@
             "format": "date-time"
           }
         }
+      },
+      "NewsOperand": {
+        "type": "object",
+        "required": [
+          "news"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "news": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "contains": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100,
+                "description": "Only items whose title contains this text (case-insensitive). Omit for every item."
+              }
+            },
+            "description": "News (Twelve Data press releases for the symbol). Each new item is one evaluation: the operand is 1 when the item matches, else 0. Write a news rule as news > 0; it fires once per matching item, also across restarts. On the rule's first poll, items published up to 24 h before the rule was created count as fresh; older ones never fire. A news rule may only compare news operands with constants, and makes the rule kind 'news'."
+          }
+        },
+        "examples": [
+          {
+            "news": {}
+          },
+          {
+            "news": {
+              "contains": "merger"
+            }
+          }
+        ]
       }
     }
   }

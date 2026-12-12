@@ -438,3 +438,30 @@ func TestTimeSeriesBatchWholeCallError(t *testing.T) {
 		t.Fatal("expected error")
 	}
 }
+
+func TestPressReleases(t *testing.T) {
+	var calls atomic.Int32
+	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		q := r.URL.Query()
+		if r.URL.Path != "/press_releases" || q.Get("symbol") != "NVDA" || q.Get("outputsize") != "10" {
+			t.Errorf("unexpected request %s", r.URL)
+		}
+		_, _ = io.WriteString(w, `{"pagination":{"current_page":1,"per_page":10},"press_releases":[
+			{"id":"B2","datetime":"2026-12-11T15:07:00Z","title":"Faruqi &amp; Faruqi on NVDA","source":"Faruqi"},
+			{"id":"A1","datetime":"2026-12-10T13:00:00Z","title":"Older item","source":"X","body":"<p>long</p>"},
+			{"id":"","datetime":"2026-12-10T13:00:00Z","title":"no id"}],"status":"ok"}`)
+	}, 100)
+	for range 2 {
+		got, err := c.PressReleases(context.Background(), "NVDA", 50)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 2 || got[0].ID != "A1" || got[1].Title != "Faruqi & Faruqi on NVDA" || !got[1].PublishedAt.Equal(time.Date(2026, 12, 11, 15, 7, 0, 0, time.UTC)) {
+			t.Fatalf("got %+v", got)
+		}
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("calls = %d, want 2 (press releases are never cached)", calls.Load())
+	}
+}
