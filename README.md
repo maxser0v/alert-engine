@@ -91,6 +91,18 @@ rule fires for every matching item.
   newest 10 items, so an ID that drops out of the list can never come back. Items published in the
   same minute get `triggered_at` offsets below a millisecond (from the item ID) to stay distinct.
 
+## Alert timestamps and latency
+
+- `triggered_at` is the time of the tick: the tick's `timestamp` for `EVAL:` ticks, the candle's date for
+  daily and backtest alerts.
+- Live WebSocket prices: Twelve Data stamps each price with the start of its minute (every price received
+  at 09:13:28–34 carries 09:13:00), so the stamp only names the minute. `triggered_at` is the time the
+  engine received the price, kept inside the provider's minute: up to 2 s late counts as the end of that
+  minute (the price stays in its own candle); a stamp more than ~62 s old is stale and the receive time
+  wins. The same time builds candles, so streamed indicators match the API.
+- `detected_at` is the wall-clock time the rule fired, so `detected_at − triggered_at` is the engine's own
+  latency: p99 0.22 ms live (docs/PERFORMANCE.md). It excludes the network path from Twelve Data.
+
 ## How credits are spent
 
 All REST calls go through one limiter: 610 credits per wall-clock minute for the whole process. When
