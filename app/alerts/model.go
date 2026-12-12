@@ -16,6 +16,16 @@ type Alert struct {
 	TriggeredAt time.Time          `json:"triggered_at"`
 	DetectedAt  time.Time          `json:"detected_at"`
 	Values      map[string]float64 `json:"values"`
+	// News is the news item that fired a news rule; nil for other rules.
+	News *News `json:"news,omitempty"`
+}
+
+// News describes the news item behind an alert.
+type News struct {
+	ID          string    `json:"id"`
+	Title       string    `json:"title"`
+	Source      string    `json:"source,omitempty"`
+	PublishedAt time.Time `json:"published_at"`
 }
 
 // RuleState is the persisted evaluation state of one rule for one symbol.

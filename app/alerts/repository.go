@@ -128,11 +128,16 @@ func copyChange(c Change) Change {
 	if c.Alert != nil {
 		a := *c.Alert
 		a.Values = maps.Clone(a.Values)
+		if a.News != nil {
+			n := *a.News
+			a.News = &n
+		}
 		c.Alert = &a
 	}
 	if c.RuleState != nil {
 		s := *c.RuleState
 		s.State.Prev = slices.Clone(s.State.Prev)
+		s.State.Seen = slices.Clone(s.State.Seen)
 		c.RuleState = &s
 	}
 	if c.Symbol != nil {
@@ -209,8 +214,8 @@ func prepareStatements(tx *sql.Tx) (*statements, error) {
 	// The user comes from the rule row, and no row means the rule was deleted:
 	// then nothing is inserted. OR IGNORE drops repeats of (rule, symbol, triggered_at).
 	s.alert, err = tx.Prepare(`INSERT OR IGNORE INTO alerts
-		(alert_id, user_id, rule_id, symbol, triggered_at, detected_at, vals)
-		SELECT ?, user_id, rule_id, ?, ?, ?, ? FROM rules WHERE rule_id = ?`)
+		(alert_id, user_id, rule_id, symbol, triggered_at, detected_at, vals, news)
+		SELECT ?, user_id, rule_id, ?, ?, ?, ?, ? FROM rules WHERE rule_id = ?`)
 	if err != nil {
 		return nil, err
 	}
@@ -254,8 +259,16 @@ func (s *statements) insertAlert(a *Alert) error {
 	if err != nil {
 		return fmt.Errorf("alert values: %w", err)
 	}
+	var news sql.NullString
+	if a.News != nil {
+		raw, err := json.Marshal(a.News)
+		if err != nil {
+			return fmt.Errorf("alert news: %w", err)
+		}
+		news = sql.NullString{String: string(raw), Valid: true}
+	}
 	_, err = s.alert.Exec(id, a.Symbol, a.TriggeredAt.UTC().UnixNano(),
-		a.DetectedAt.UTC().UnixNano(), string(vals), a.RuleID)
+		a.DetectedAt.UTC().UnixNano(), string(vals), news, a.RuleID)
 	return err
 }
 
@@ -284,7 +297,7 @@ func newAlertID() (string, error) {
 // List returns a user's alerts with detected_at >= since, oldest first.
 func (r *Repository) List(ctx context.Context, userID string, since time.Time) ([]Alert, error) {
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT alert_id, rule_id, symbol, triggered_at, detected_at, vals FROM alerts
+		`SELECT alert_id, rule_id, symbol, triggered_at, detected_at, vals, news FROM alerts
 		 WHERE user_id = ? AND detected_at >= ? ORDER BY detected_at, alert_id`,
 		userID, since.UTC().UnixNano())
 	if err != nil {
@@ -298,8 +311,9 @@ func (r *Repository) List(ctx context.Context, userID string, since time.Time) (
 			a                   Alert
 			triggered, detected int64
 			vals                string
+			news                sql.NullString
 		)
-		if err := rows.Scan(&a.ID, &a.RuleID, &a.Symbol, &triggered, &detected, &vals); err != nil {
+		if err := rows.Scan(&a.ID, &a.RuleID, &a.Symbol, &triggered, &detected, &vals, &news); err != nil {
 			return nil, err
 		}
 		a.UserID = userID
@@ -307,6 +321,12 @@ func (r *Repository) List(ctx context.Context, userID string, since time.Time) (
 		a.DetectedAt = time.Unix(0, detected).UTC()
 		if err := json.Unmarshal([]byte(vals), &a.Values); err != nil {
 			return nil, fmt.Errorf("alert %s: bad values JSON: %w", a.ID, err)
+		}
+		if news.Valid {
+			a.News = &News{}
+			if err := json.Unmarshal([]byte(news.String), a.News); err != nil {
+				return nil, fmt.Errorf("alert %s: bad news JSON: %w", a.ID, err)
+			}
 		}
 		out = append(out, a)
 	}

@@ -283,3 +283,33 @@ func TestThroughput(t *testing.T) {
 		t.Errorf("throughput %.0f changes/s, want >= 10000", rate)
 	}
 }
+
+func TestNewsAndSeenRoundTrip(t *testing.T) {
+	repo := startRepo(t, filepath.Join(t.TempDir(), "a.db"))
+	repo.addRule(t, "r1", "u1")
+	at := time.Date(2026, 12, 11, 15, 7, 0, 0, time.UTC)
+	news := &News{ID: "B2", Title: "NVDA news", Source: "Wire", PublishedAt: at}
+	alert := testAlert("r1", "NVDA", at)
+	alert.News = news
+	seen := []string{"A1", "B2"}
+	repo.Enqueue(Change{Alert: alert, RuleState: &RuleState{RuleID: "r1", Symbol: "NVDA", State: condition.State{Seen: seen}}})
+	news.Title, seen[0] = "changed after Enqueue", "changed" // Enqueue must have copied both
+	repo.Enqueue(Change{Alert: testAlert("r1", "AAPL", at)})
+	repo.barrier(t)
+
+	got, err := repo.List(context.Background(), "u1", time.Time{})
+	if err != nil || len(got) != 2 {
+		t.Fatalf("alerts = %v, err %v", got, err)
+	}
+	byKey := map[string]Alert{got[0].Symbol: got[0], got[1].Symbol: got[1]}
+	if n := byKey["NVDA"].News; n == nil || n.Title != "NVDA news" || !n.PublishedAt.Equal(at) {
+		t.Errorf("news = %+v", n)
+	}
+	if byKey["AAPL"].News != nil {
+		t.Errorf("price alert has news %+v", byKey["AAPL"].News)
+	}
+	states, _ := repo.LoadRuleStates(context.Background())
+	if s := states["r1"]["NVDA"].Seen; len(s) != 2 || s[0] != "A1" {
+		t.Errorf("seen = %v", s)
+	}
+}
