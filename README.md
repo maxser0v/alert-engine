@@ -15,7 +15,7 @@ go run . serve                  # :8080, database in data/alerts.db
 ```
 
 Flags / env: `--addr` (`ADDR` or `PORT`), `--db` (`DB_PATH`), `--credits` (`TWELVEDATA_CREDITS_PER_MINUTE`, default 610),
-`--shards` (default one per CPU), `--log-level` (`LOG_LEVEL`). Docker: `docker build -t alertengine . && docker run -p 8080:8080 -v $PWD/data:/data -e TWELVEDATA_API_KEY -e EVAL_TOKEN alertengine`.
+`--shards` (default one per CPU), `--news-credits` (`NEWS_CREDITS_PER_MINUTE`, default 60), `--log-level` (`LOG_LEVEL`). Docker: `docker build -t alertengine . && docker run -p 8080:8080 -v $PWD/data:/data -e TWELVEDATA_API_KEY -e EVAL_TOKEN alertengine`.
 
 Checks: `go test -race ./...`, `gofmt -l .`, `golangci-lint run`, public evals:
 `python3 evals/run_evals.py --url http://localhost:8080`.
@@ -23,6 +23,15 @@ Checks: `go test -race ./...`, `gofmt -l .`, `golangci-lint run`, public evals:
 ## Levels
 
 <!-- filled in at the end of the day -->
+
+- **8. News and earnings.** Earnings go through `field` in daily rules, e.g.
+  `{"left": {"field": "earnings.earnings.0.surprise_prc"}, "op": "gt", "right": {"value": 5}}`.
+  News: Twelve Data has no news endpoint, so the source is `/press_releases` (per-symbol news wire
+  items, 1 credit for the newest 10). A news rule uses the `news` operand, optionally filtered by
+  headline text, through the same rules API:
+  `{"left": {"news": {"contains": "merger"}}, "op": "gt", "right": {"value": 0}}` (or `{"news": {}}`
+  for every item). It fires once per matching item; the alert's `news` field carries the headline.
+  Items published up to 24 h before the rule was created count as fresh; older ones never fire.
 
 ## Layout
 
@@ -34,6 +43,7 @@ app/rules/              controller, service (validate, notify engines), reposito
 app/alerts/             controller, repository (group-commit writer: alerts + rule state + symbol state)
 app/stream/             service (sharded tick engine), worker (WebSocket feed), controller (/eval/ticks)
 app/daily/              service (backtest, live daily rules), worker, controller (backtest)
+app/news/               service (live news rules), worker (press-release poller)
 app/indicators/         incremental sma, ema, rsi, macd, bbands, roc
 app/twelvedata/         REST client (credit limiter, cache, single-flight) and WebSocket client
 app/ui/                 trader UI and OpenAPI document
@@ -59,6 +69,10 @@ go through the same shard code.
 Daily: the daily worker keeps the set of symbols with daily rules and evaluates each one when a new
 daily candle has closed.
 
+News: the news worker polls each symbol with news rules for its newest press releases and steps every
+rule on that symbol once per item it has not seen, oldest first. Each item is its own event, so a
+rule fires for every matching item.
+
 ## How duplicate alerts are prevented
 
 - Each (rule, symbol) has a state: `fired` plus the previous operand values. A rule alerts only on the
@@ -68,6 +82,10 @@ daily candle has closed.
   first tick sees `fired = true`.
 - A unique key on (rule, symbol, triggered_at) is a second guard; a deleted rule cannot get new alerts.
 - Live ticks older than the last processed tick of the symbol are dropped (reconnect replays).
+- News rules keep the IDs of the latest 50 items seen per (rule, symbol) in that same state, committed
+  with each alert, so neither a repeat poll nor a restart fires an item twice. Polls read only the
+  newest 10 items, so an ID that drops out of the list can never come back. Items published in the
+  same minute get `triggered_at` offsets below a millisecond (from the item ID) to stay distinct.
 
 ## How credits are spent
 
@@ -75,4 +93,6 @@ All REST calls go through one limiter: 610 credits per wall-clock minute for the
 the minute is used up, or on `429`, the client waits for the next minute instead of retrying. Responses
 are cached and de-duplicated by request (single-flight), so many users watching the same symbol cost one
 call. Daily data is fetched once per symbol per new closed candle; fundamentals at most every 6 h;
-intraday warm-up once per (symbol, interval).
+intraday warm-up once per (symbol, interval). News polling costs 1 credit per symbol (no batching on
+`/press_releases`), at most every 2 minutes per symbol and at most `--news-credits` (60) per minute in
+total: with more symbols, each is polled less often. Symbols of newly created rules go first.
