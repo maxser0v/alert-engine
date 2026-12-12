@@ -8,14 +8,14 @@
 :root {
   --bg: #f4f6f9; --panel: #ffffff; --panel2: #f0f3f7; --line: #dde3ea; --text: #17202b; --muted: #637083;
   --accent: #1f6feb; --accent-text: #ffffff; --up: #0f8a5f; --down: #c93b3b; --warn: #a96b00;
-  --stream: #1f6feb; --daily: #7a4bd8; --new: #fff6c8; --radius: 8px;
+  --stream: #1f6feb; --daily: #7a4bd8; --news: #b35900; --new: #fff6c8; --radius: 8px;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #0e1319; --panel: #161d26; --panel2: #1c2530; --line: #2a3644; --text: #e4eaf1; --muted: #8b99aa;
     --accent: #4c8dff; --accent-text: #08101a; --up: #3ccf91; --down: #ff6b6b; --warn: #e0a43a;
-    --stream: #6aa4ff; --daily: #b494ff; --new: #3a3410;
+    --stream: #6aa4ff; --daily: #b494ff; --news: #f0a35e; --new: #3a3410;
   }
 }
 * { box-sizing: border-box; }
@@ -96,7 +96,8 @@ label.field { display: block; font-size: 12px; color: var(--muted); margin: 0 0 
 .rule-top { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .rule-name { font-weight: 600; flex: 1 1 160px; word-break: break-word; }
 .kind { font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px; border: 1px solid currentColor; text-transform: uppercase; letter-spacing: .04em; }
-.kind.stream { color: var(--stream); } .kind.daily { color: var(--daily); }
+.kind.stream { color: var(--stream); } .kind.daily { color: var(--daily); } .kind.news { color: var(--news); }
+.headline { margin-top: 4px; font-size: 13px; }
 .rule-cond { margin: 6px 0; color: var(--text); }
 .rule-meta { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; color: var(--muted); font-size: 12px; }
 .sym { font-family: var(--mono); font-size: 12px; background: var(--panel2); border-radius: 4px; padding: 0 5px; margin-right: 3px; color: var(--text); }
@@ -241,7 +242,8 @@ const userPath = () => `/users/${encodeURIComponent(state.user)}`;
    group:      {type: "group", mode: "all"|"any", children: [group|cmp]}
    comparison: {type: "cmp", left: operand, op, right: operand}
    operand:    {kind: "value", value: ""} | {kind: "price"} |
-               {kind: "indicator", name, interval, period, output, extra} | {kind: "field", path} */
+               {kind: "indicator", name, interval, period, output, extra} | {kind: "field", path} |
+               {kind: "news", contains} */
 
 const OPS = [
   ["gt", ">"], ["gte", "≥"], ["lt", "<"], ["lte", "≤"],
@@ -264,6 +266,9 @@ const newPrice = () => ({ kind: "price" });
 const newIndicator = (name = "rsi", interval = "5min", period = "", output = "") =>
   ({ kind: "indicator", name, interval, period: String(period), output, extra: {} });
 const newField = (path = "") => ({ kind: "field", path });
+const newNews = (contains = "") => ({ kind: "news", contains });
+// A news rule fires once per matching news item: news > 0.
+const newsRule = (contains = "") => cmp(newNews(contains), "gt", newValue(0));
 const cmp = (left, op, right) => ({ type: "cmp", left, op, right });
 const group = (mode, children) => ({ type: "group", mode, children });
 
@@ -273,6 +278,7 @@ function operandToJSON(o) {
     case "value": return { value: Number(o.value) };
     case "price": return { price: {} };
     case "field": return { field: o.path.trim() };
+    case "news": return { news: o.contains.trim() ? { contains: o.contains.trim() } : {} };
     case "indicator": {
       const ind = Object.assign({ name: o.name, interval: o.interval }, o.extra);
       if (o.period !== "") ind.time_period = Number(o.period);
@@ -291,6 +297,7 @@ function operandFromJSON(j) {
   if (j && "value" in j) return newValue(j.value);
   if (j && "price" in j) return newPrice();
   if (j && "field" in j) return newField(j.field);
+  if (j && j.news) return newNews(j.news.contains || "");
   if (j && j.indicator) {
     const { name, interval, time_period, output, ...extra } = j.indicator;
     const o = newIndicator(name, interval, time_period ?? "", output || "");
@@ -332,6 +339,7 @@ function describeOperand(o) {
     case "value": return o.value === "" ? "…" : fmtNum(Number(o.value));
     case "price": return "price";
     case "field": return o.path || "…";
+    case "news": return o.contains.trim() ? `news mentioning "${o.contains.trim()}"` : "a news item";
     case "indicator": {
       const spec = INDICATORS[o.name];
       const parts = [];
@@ -358,8 +366,11 @@ function describeCondition(cond) {
   try { return describeNode(nodeFromJSON(cond)); } catch (_) { return JSON.stringify(cond); }
 }
 
-// "stream" or "daily", same rule as the server: 1day indicators or fields make it daily.
+// "stream", "daily" or "news", same rule as the server: news operands make it
+// news; 1day indicators or fields make it daily.
+const hasNews = (n) => n.type === "group" ? n.children.some(hasNews) : [n.left, n.right].some((o) => o.kind === "news");
 function nodeKind(n) {
+  if (hasNews(n)) return "news";
   if (n.type === "group") return n.children.some((c) => nodeKind(c) === "daily") ? "daily" : "stream";
   return [n.left, n.right].some((o) => o.kind === "field" || (o.kind === "indicator" && o.interval === "1day")) ? "daily" : "stream";
 }
@@ -368,7 +379,7 @@ const hasIntraday = (n) => n.type === "group"
   : [n.left, n.right].some((o) => o.kind === "indicator" && INTRADAY.has(o.interval));
 
 function isBacktestable(cond) {
-  try { return !hasIntraday(nodeFromJSON(cond)); } catch (_) { return false; }
+  try { const n = nodeFromJSON(cond); return !hasIntraday(n) && !hasNews(n); } catch (_) { return false; }
 }
 
 /* ---------- state ---------- */
@@ -423,9 +434,9 @@ function removeChild(parent, child) {
 // Operand picker: kind select plus the controls for that kind. Typing never re-renders.
 function renderOperand(c, side) {
   const o = c[side];
-  const kinds = [["value", "Value"], ["price", "Price"], ["indicator", "Indicator"], ["field", "Field"]];
+  const kinds = [["value", "Value"], ["price", "Price"], ["indicator", "Indicator"], ["field", "Field"], ["news", "News"]];
   const kindSel = select(kinds, o.kind, (k) => {
-    c[side] = { value: newValue(), price: newPrice(), indicator: newIndicator(), field: newField() }[k];
+    c[side] = { value: newValue(), price: newPrice(), indicator: newIndicator(), field: newField(), news: newNews() }[k];
     renderEditor();
   }, `${side} operand type`);
   const box = h("div", { class: "operand" }, kindSel);
@@ -436,6 +447,9 @@ function renderOperand(c, side) {
   } else if (o.kind === "field") {
     box.append(textInput(o.path, (v) => { o.path = v; updatePreview(); },
       { class: "field-path", placeholder: "earnings.earnings.0.surprise_prc", "aria-label": "Field path" }));
+  } else if (o.kind === "news") {
+    box.append(textInput(o.contains, (v) => { o.contains = v; updatePreview(); },
+      { placeholder: "any headline, or a word: merger", "aria-label": "Headline contains (optional)", size: 22 }));
   } else if (o.kind === "indicator") {
     appendIndicatorControls(box, o);
   }
@@ -467,12 +481,18 @@ function autoName() {
   return `${sym}: ${describeNode(state.root)}`;
 }
 
+const KIND_TITLES = {
+  stream: "Checked on every tick",
+  daily: "Checked once per daily candle",
+  news: "Fires once for every new press release of the symbol",
+};
+
 function updatePreview() {
   const kind = nodeKind(state.root);
   const sym = state.symbols.length ? state.symbols.join(", ") : "(add symbols)";
   $("preview").replaceChildren(
     h("b", {}, sym + ": "), describeNode(state.root),
-    h("span", { class: "kind " + kind, title: kind === "stream" ? "Checked on every tick" : "Checked once per daily candle" }, kind));
+    h("span", { class: "kind " + kind, title: KIND_TITLES[kind] }, kind));
   $("rname").placeholder = autoName().slice(0, 80);
 }
 
@@ -514,7 +534,9 @@ const TEMPLATES = [
   ["RSI above…", () => cmp(newIndicator("rsi", "5min", 14), "gt", newValue(70))],
   ["Price crosses above SMA", () => cmp(newPrice(), "crosses_above", newIndicator("sma", "5min", 20))],
   ["MACD crosses signal", () => cmp(newIndicator("macd", "5min", "", "macd"), "crosses_above", newIndicator("macd", "5min", "", "macd_signal"))],
-  ["Earnings surprise (daily)", () => cmp(newField("earnings.earnings.0.surprise_prc"), "gt", newValue(5))],
+  ["Earnings surprise", () => cmp(newField("earnings.earnings.0.surprise_prc"), "gt", newValue(5))],
+  ["Fresh news", () => newsRule()],
+  ["News mentioning…", () => newsRule("merger")],
 ];
 
 function initTemplates() {
@@ -737,7 +759,7 @@ function renderAlerts(freshIds = new Set()) {
   $("alerts").replaceChildren(...list.slice(0, 200).map((a) => h("div", { class: "alert" + (freshIds.has(a.alert_id) ? " new" : "") },
     h("div", { class: "alert-top" }, h("b", {}, ruleName(a.rule_id)), h("span", { class: "sym" }, a.symbol), ago(a.detected_at)),
     h("div", { class: "when" }, "triggered ", localTime(a.triggered_at), " · detected ", localTime(a.detected_at)),
-    valueChips(a.values))));
+    a.news ? h("div", { class: "headline" }, a.news.title, a.news.source ? h("span", { class: "hint" }, " — " + a.news.source) : null) : valueChips(a.values))));
 }
 
 async function pollAlerts() {
