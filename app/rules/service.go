@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"alertengine/app/condition"
 )
@@ -154,6 +156,18 @@ func compile(r *Rule) error {
 
 var symbolPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9/:._\-]{0,31}$`)
 
+// maxEvalSymbol caps EVAL: symbols. They never reach Twelve Data, so any
+// name /eval/ticks accepts (a uuid, a slash, unicode) is allowed here too.
+const maxEvalSymbol = 256
+
+func validSymbol(s string) bool {
+	if rest, ok := strings.CutPrefix(s, "EVAL:"); ok {
+		return rest != "" && len(s) <= maxEvalSymbol && utf8.ValidString(s) &&
+			!strings.ContainsFunc(s, unicode.IsControl)
+	}
+	return symbolPattern.MatchString(s)
+}
+
 func cleanSymbols(in []string) ([]string, error) {
 	if len(in) == 0 {
 		return nil, invalid(`symbols: list at least one symbol, e.g. ["EUR/USD"]`)
@@ -165,8 +179,8 @@ func cleanSymbols(in []string) ([]string, error) {
 	out := make([]string, 0, len(in))
 	for i, s := range in {
 		s = strings.TrimSpace(s)
-		if !symbolPattern.MatchString(s) {
-			return nil, invalid(`symbols[%d]: %q is not a symbol; use a ticker like "AAPL", "EUR/USD" or "BTC/USD"`, i, s)
+		if !validSymbol(s) {
+			return nil, invalid(`symbols[%d]: %q is not a symbol; use a ticker like "AAPL", "EUR/USD" or "BTC/USD" (letters, digits and / : . _ -, at most 32 characters), or "EVAL:<name>" (at most %d bytes)`, i, s, maxEvalSymbol)
 		}
 		if !strings.HasPrefix(s, "EVAL:") {
 			s = strings.ToUpper(s)
