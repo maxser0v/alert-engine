@@ -60,6 +60,10 @@ func (c *Controller) backtest(ctx *gin.Context) {
 			return
 		}
 	}
+	if rule.Cond.Kind() == condition.KindNews {
+		httpx.Error(ctx, http.StatusBadRequest, "backtest replays daily candles, but this is a news rule: it fires on new press releases as they appear; see GET /users/{user_id}/alerts")
+		return
+	}
 	if interval := intradayInterval(rule.Cond); interval != "" {
 		httpx.Error(ctx, http.StatusBadRequest, backtestUnsupported(interval).Error())
 		return

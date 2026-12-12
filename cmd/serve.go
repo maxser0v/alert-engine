@@ -21,6 +21,7 @@ import (
 
 	"alertengine/app/alerts"
 	"alertengine/app/daily"
+	"alertengine/app/news"
 	"alertengine/app/rules"
 	"alertengine/app/stream"
 	"alertengine/app/twelvedata"
@@ -40,6 +41,7 @@ type serveConfig struct {
 	pprofAddr string
 	maxLive   int
 	userCreds int
+	newsCreds int
 }
 
 func newServeCommand() *cobra.Command {
@@ -61,6 +63,8 @@ func newServeCommand() *cobra.Command {
 	f.IntVar(&cfg.shards, "shards", 0, "stream shards (0 = one per CPU)")
 	userCreds, _ := strconv.Atoi(env("TWELVEDATA_USER_CREDITS", "100"))
 	f.IntVar(&cfg.userCreds, "user-credits", userCreds, "credits per minute kept for user requests such as backtests; background refresh and warm-up use the rest (env TWELVEDATA_USER_CREDITS)")
+	newsCreds, _ := strconv.Atoi(env("NEWS_CREDITS_PER_MINUTE", "60"))
+	f.IntVar(&cfg.newsCreds, "news-credits", newsCreds, "credits per minute news rules may spend polling press releases; with more symbols each is polled less often (env NEWS_CREDITS_PER_MINUTE)")
 	maxLive, _ := strconv.Atoi(env("STREAM_MAX_SYMBOLS", "500"))
 	f.IntVar(&cfg.maxLive, "max-live-symbols", maxLive, "WebSocket symbol limit of the API key; symbols with the most rules win (env STREAM_MAX_SYMBOLS, negative = no cap)")
 	f.StringVar(&cfg.pprofAddr, "pprof-addr", env("PPROF_ADDR", ""), "serve net/http/pprof on this address, e.g. 127.0.0.1:6060 (off when empty)")
@@ -116,6 +120,7 @@ func serve(parent context.Context, cfg serveConfig) error {
 	}
 	streamSvc := stream.NewService(streamCfg)
 	dailySvc := daily.NewService(daily.Config{Data: market, Alerts: alertRepo, Logger: logger.With("component", "daily"), Now: time.Now})
+	newsSvc := news.NewService(news.Config{Feed: market, Alerts: alertRepo, Logger: logger.With("component", "news"), Now: time.Now, CreditsPerMinute: cfg.newsCreds})
 	// The engines' own fetches (warm-up, daily refresh) are background work;
 	// backtests run on the request's context and get the reserved credits.
 	if err := streamSvc.Start(twelvedata.Background(ctx)); err != nil {
@@ -124,9 +129,14 @@ func serve(parent context.Context, cfg serveConfig) error {
 	if err := dailySvc.Start(twelvedata.Background(ctx)); err != nil {
 		return fmt.Errorf("start daily engine: %w", err)
 	}
+	if cfg.apiKey != "" {
+		if err := newsSvc.Start(twelvedata.Background(ctx)); err != nil {
+			return fmt.Errorf("start news engine: %w", err)
+		}
+	}
 
 	rulesRepo := rules.NewRepository(db)
-	rulesSvc := rules.NewService(rulesRepo, logger.With("component", "rules"), streamSvc, dailySvc)
+	rulesSvc := rules.NewService(rulesRepo, logger.With("component", "rules"), streamSvc, dailySvc, newsSvc)
 	if err := rulesSvc.Load(ctx); err != nil {
 		return fmt.Errorf("load rules: %w", err)
 	}

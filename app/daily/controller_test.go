@@ -46,7 +46,8 @@ func TestControllerBacktest(t *testing.T) {
 	daily := newRule(t, "r1", []string{"AAPL"}, `{"left":{"price":{}},"op":"crosses_above","right":{"value":355}}`)
 	intraday := newRule(t, "r2", []string{"AAPL"}, `{"left":{"indicator":{"name":"rsi","interval":"5min"}},"op":"lt","right":{"value":30}}`)
 	unknown := newRule(t, "r3", []string{"NOPE"}, `{"left":{"price":{}},"op":"gt","right":{"value":1}}`)
-	router := newTestRouter(t, daily, intraday, unknown)
+	news := newRule(t, "r4", []string{"NVDA"}, `{"left":{"news":{}},"op":"gt","right":{"value":0}}`)
+	router := newTestRouter(t, daily, intraday, unknown, news)
 
 	tests := []struct {
 		name   string
@@ -61,6 +62,7 @@ func TestControllerBacktest(t *testing.T) {
 		{"days too big", "/users/u1/rules/r1/backtest?days=501", 400, "days must be a whole number from 1 to 500"},
 		{"intraday rule", "/users/u1/rules/r2/backtest", 400, "5min"},
 		{"unknown symbol", "/users/u1/rules/r3/backtest", 400, "NOPE"},
+		{"news rule", "/users/u1/rules/r4/backtest", 400, "this is a news rule"},
 	}
 	for _, tc := range tests {
 		w := get(router, tc.url)
