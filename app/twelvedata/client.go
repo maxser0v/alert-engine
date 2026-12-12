@@ -34,6 +34,9 @@ const (
 	maxAttempts       = 3
 )
 
+// ErrNoAPIKey means the server was started without TWELVEDATA_API_KEY.
+var ErrNoAPIKey = errors.New("TWELVEDATA_API_KEY is not set on this server, so it cannot fetch market data; restart it with the key")
+
 // ErrNotFound means Twelve Data has no such symbol or data.
 var ErrNotFound = errors.New("twelvedata: not found")
 
@@ -239,6 +242,9 @@ func (c *Client) get(ctx context.Context, endpoint string, q url.Values, ttl tim
 // fetch makes the HTTP call, retrying on 429 (after the minute rolls) and once
 // on network errors.
 func (c *Client) fetch(ctx context.Context, endpoint string, q url.Values) ([]byte, error) {
+	if c.apiKey == "" && endpoint != "symbol_search" { // symbol search works without a key
+		return nil, ErrNoAPIKey
+	}
 	networkRetried := false
 	var lastErr error
 	for attempt := 0; attempt < maxAttempts; attempt++ {
