@@ -172,7 +172,7 @@ func decodeTicks(r io.Reader) (ticks []Tick, status int, msg string) {
 	var body struct {
 		Ticks []tickJSON `json:"ticks"`
 	}
-	if err := json.NewDecoder(r).Decode(&body); err != nil {
+	if err := httpx.DecodeJSON(r, &body); err != nil {
 		return nil, http.StatusBadRequest, fmt.Sprintf(`body must be JSON like {"ticks":[{"symbol":"EVAL:A","price":1.0849,"timestamp":"2026-12-12T15:00:00.120Z"}]}: %v`, err)
 	}
 	if body.Ticks == nil {

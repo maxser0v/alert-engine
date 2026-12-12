@@ -49,11 +49,11 @@ func (r *rsi) Value(output string) (float64, bool) {
 	if output != "rsi" || !r.hasValue {
 		return 0, false
 	}
-	switch {
-	case r.avgLoss == 0 && r.avgGain == 0:
-		return 50, true // flat price: neither side wins (documented choice)
-	case r.avgLoss == 0:
-		return 100, true
+	// As TA-Lib: 100·gain/(gain+loss), and 0 when both are (near) zero, so a
+	// flat price gives 0, not 50.
+	total := r.avgGain + r.avgLoss
+	if total > -1e-8 && total < 1e-8 {
+		return 0, true
 	}
-	return 100 - 100/(1+r.avgGain/r.avgLoss), true
+	return 100 * r.avgGain / total, true
 }

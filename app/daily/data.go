@@ -289,9 +289,9 @@ func (e dayEnv) Indicator(ref *condition.IndicatorRef) (float64, bool) {
 }
 
 // pickValue chooses the number to read from one indicator row: the requested
-// output, else the key named like the indicator, else the only key. If several
-// keys remain and none matches, the first in sorted order is used (stable, if
-// arbitrary; no indicator we know of does this).
+// output, else the key named like the indicator, else the only key. Rule
+// validation (condition.checkDaily) names an output for every indicator with
+// several, so an ambiguous row has no value rather than an arbitrary one.
 func pickValue(values map[string]float64, ref *condition.IndicatorRef) (float64, bool) {
 	if ref.Output != "" {
 		v, ok := values[ref.Output]
@@ -300,13 +300,11 @@ func pickValue(values map[string]float64, ref *condition.IndicatorRef) (float64,
 	if v, ok := values[ref.Name]; ok {
 		return v, true
 	}
-	if len(values) == 0 {
+	if len(values) != 1 {
 		return 0, false
 	}
-	keys := make([]string, 0, len(values))
-	for k := range values {
-		keys = append(keys, k)
+	for _, v := range values {
+		return v, true
 	}
-	sort.Strings(keys)
-	return values[keys[0]], true
+	return 0, false
 }

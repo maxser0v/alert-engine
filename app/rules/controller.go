@@ -52,8 +52,7 @@ func (c *Controller) create(ctx *gin.Context) {
 		return
 	}
 	var in CreateInput
-	dec := json.NewDecoder(http.MaxBytesReader(ctx.Writer, ctx.Request.Body, maxBodyBytes))
-	if err := dec.Decode(&in); err != nil {
+	if err := httpx.DecodeJSON(http.MaxBytesReader(ctx.Writer, ctx.Request.Body, maxBodyBytes), &in); err != nil {
 		httpx.Error(ctx, http.StatusBadRequest, "request body is not valid JSON: "+err.Error())
 		return
 	}

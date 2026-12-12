@@ -50,6 +50,8 @@ type Tick struct {
 // AlertStore is what the service needs from the alerts repository.
 type AlertStore interface {
 	Enqueue(alerts.Change)
+	// EnqueueAll commits the changes in one transaction (all or nothing).
+	EnqueueAll([]alerts.Change)
 	Barrier(ctx context.Context) error
 	LoadRuleStates(ctx context.Context) (map[string]map[string]condition.State, error)
 	LoadSymbolStates(ctx context.Context) (map[string]json.RawMessage, error)
@@ -97,8 +99,9 @@ type Service struct {
 	capWarnedAt time.Time // when the live-symbol cap warning was last logged
 	capActive   bool      // symbols are being dropped
 
-	ruleMu sync.Mutex // serialises RuleAdded/RuleRemoved, so shards see them in order
-	evalMu sync.Mutex // serialises Eval calls
+	ruleMu   sync.Mutex      // serialises RuleAdded/RuleRemoved, so shards see them in order
+	evalMu   sync.Mutex      // serialises Eval calls
+	evalTurn <-chan struct{} // closed once the latest Eval handed its changes to the writer (guarded by evalMu)
 
 	mu            sync.Mutex // guards everything below
 	symbols       map[string]*symbolEntry
@@ -126,7 +129,10 @@ func NewService(cfg Config) *Service {
 	if cfg.SnapshotEvery <= 0 {
 		cfg.SnapshotEvery = defaultSnapshot
 	}
+	firstTurn := make(chan struct{})
+	close(firstTurn)
 	s := &Service{
+		evalTurn:      firstTurn,
 		cfg:           cfg,
 		stopped:       make(chan struct{}),
 		warmRetry:     warmRetryBase,
@@ -418,53 +424,81 @@ func (s *Service) notifySymbolsChanged() {
 
 // Eval applies eval ticks exactly like live ones and returns after their
 // alerts and states are committed. It is all or nothing: a request with any
-// invalid tick changes nothing.
+// invalid tick changes nothing, and the alerts, rule states and symbol
+// snapshots it produces commit in one transaction, so a kill -9 never keeps
+// half a request (a retry would then repeat its alerts).
 //
 // The mutex covers validation and dispatch only. Dispatch order is the
 // validation order, and every shard handles its messages in order, so each
-// symbol sees its ticks (and enqueues its snapshots) in timestamp order even
-// when requests overlap. Waiting and the commit barrier happen outside.
+// symbol sees its ticks in timestamp order even when requests overlap.
+// Requests also hand their changes to the writer in that order (each waits
+// for the previous one's turn), so a later snapshot is never overwritten by
+// an earlier one. Waiting and the commit barrier happen outside the mutex.
 func (s *Service) Eval(ctx context.Context, ticks []Tick) error {
-	dones, err := s.acceptAndDispatch(ticks)
+	batches, prev, turn, err := s.acceptAndDispatch(ticks)
 	if err != nil {
 		return err
 	}
-	if !s.wait(dones) {
+	defer close(turn)
+	if !s.waitBatches(batches) {
 		return errors.New("engine is shutting down")
 	}
+	var changes []alerts.Change
+	for _, b := range batches {
+		changes = append(changes, b.changes...)
+	}
+	select {
+	case <-prev:
+	case <-s.stopped:
+		return errors.New("engine is shutting down")
+	}
+	s.cfg.Alerts.EnqueueAll(changes)
 	return s.cfg.Alerts.Barrier(ctx)
 }
 
-func (s *Service) acceptAndDispatch(ticks []Tick) ([]chan struct{}, error) {
+// acceptAndDispatch validates and dispatches a request. turn is closed once
+// the request has handed its changes to the writer; prev is the previous
+// request's turn.
+func (s *Service) acceptAndDispatch(ticks []Tick) (batches []*batchMsg, prev <-chan struct{}, turn chan struct{}, err error) {
 	s.evalMu.Lock()
 	defer s.evalMu.Unlock()
 	if err := s.acceptTicks(ticks); err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	perShard := map[*shard][]Tick{}
 	for _, t := range ticks {
 		sh := s.shardFor(t.Symbol)
 		perShard[sh] = append(perShard[sh], t)
 	}
-	dones, ok := s.dispatch(perShard)
+	batches, ok := s.dispatch(perShard)
 	if !ok {
-		return nil, errors.New("engine is shutting down")
+		return nil, nil, nil, errors.New("engine is shutting down")
 	}
-	return dones, nil
+	turn = make(chan struct{})
+	prev, s.evalTurn = s.evalTurn, turn
+	return batches, prev, turn, nil
 }
 
-// dispatch hands each shard its ticks and returns the channels that close
-// when a shard has processed (and persisted) its part.
-func (s *Service) dispatch(perShard map[*shard][]Tick) ([]chan struct{}, bool) {
-	var dones []chan struct{}
+// dispatch hands each shard its ticks. Each batch's done channel closes when
+// the shard has processed its part and collected its changes.
+func (s *Service) dispatch(perShard map[*shard][]Tick) ([]*batchMsg, bool) {
+	var batches []*batchMsg
 	for sh, ticks := range perShard {
-		done := make(chan struct{})
-		if !s.send(sh, msg{kind: msgBatch, arg: &batchMsg{ticks: ticks, done: done}}) {
+		b := &batchMsg{ticks: ticks, done: make(chan struct{})}
+		if !s.send(sh, msg{kind: msgBatch, arg: b}) {
 			return nil, false
 		}
-		dones = append(dones, done)
+		batches = append(batches, b)
 	}
-	return dones, true
+	return batches, true
+}
+
+func (s *Service) waitBatches(batches []*batchMsg) bool {
+	dones := make([]chan struct{}, len(batches))
+	for i, b := range batches {
+		dones[i] = b.done
+	}
+	return s.wait(dones)
 }
 
 func (s *Service) wait(dones []chan struct{}) bool {
@@ -497,8 +531,8 @@ func (s *Service) sync() {
 	for _, sh := range s.shards {
 		perShard[sh] = nil
 	}
-	if dones, ok := s.dispatch(perShard); ok {
-		s.wait(dones)
+	if batches, ok := s.dispatch(perShard); ok {
+		s.waitBatches(batches)
 	}
 }
 

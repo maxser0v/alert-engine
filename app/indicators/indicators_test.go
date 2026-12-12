@@ -112,7 +112,7 @@ func TestRSIEdges(t *testing.T) {
 	want(t, up, "rsi", 100)
 	flat := mustNew(t, "rsi", map[string]string{"time_period": "2"})
 	feed(flat, 5, 5, 5)
-	want(t, flat, "rsi", 50)
+	want(t, flat, "rsi", 0) // TA-Lib: no movement at all is 0, not 50
 }
 
 func TestROC(t *testing.T) {
@@ -127,18 +127,57 @@ func TestROC(t *testing.T) {
 
 func TestMACD(t *testing.T) {
 	ind := mustNew(t, "macd", map[string]string{"fast_period": "2", "slow_period": "3", "signal_period": "2"})
-	feed(ind, 1, 2)
-	wantNone(t, ind, "macd")
-	feed(ind, 3)
-	// fast seed (1+2)/2=1.5 then alpha 2/3 -> 1.5+2/3*1.5=2.5 ; slow seed 2
-	want(t, ind, "macd", 0.5)
-	wantNone(t, ind, "macd_signal")
+	feed(ind, 1, 2, 3)
+	// TA-Lib lines the EMAs up: slow seed (1+2+3)/3=2, fast starts one close
+	// late with seed (2+3)/2=2.5, macd 0.5; no output until the signal exists.
+	for _, out := range []string{"macd", "macd_signal", "macd_hist"} {
+		wantNone(t, ind, out)
+	}
 	feed(ind, 6)
-	// fast 2.5+2/3*3.5, slow 2+0.5*4=4 ; macd2 = 4.8333.. - 4
+	// fast 2.5+2/3*3.5, slow 2+0.5*4=4 ; signal seed = mean of the two macd values
 	macd2 := 2.5 + 2.0/3*3.5 - 4
 	want(t, ind, "macd", macd2)
 	want(t, ind, "macd_signal", (0.5+macd2)/2)
 	want(t, ind, "macd_hist", macd2-(0.5+macd2)/2)
+}
+
+// TestMACDDefaultsStartAtTALibLookback: with 12/26/9 the first output is on
+// close 34 (lookback 33), the fast EMA seeded on closes 15..26.
+func TestMACDDefaultsStartAtTALibLookback(t *testing.T) {
+	ind := mustNew(t, "macd", map[string]string{"fast_period": "12", "slow_period": "26", "signal_period": "9"})
+	closes := make([]float64, 40)
+	for i := range closes {
+		closes[i] = 100 + float64((i*7)%11) - float64(i%3)
+	}
+	for i, c := range closes {
+		ind.Update(c)
+		if _, ok := ind.Value("macd"); ok != (i >= 33) {
+			t.Fatalf("close %d: macd ready = %v", i+1, ok)
+		}
+	}
+	// Reference computed the TA-Lib way.
+	emaFrom := func(xs []float64, n, start int) []float64 { // value at index start+n-1 onwards
+		out := make([]float64, len(xs))
+		sum := 0.0
+		for i := start; i < start+n; i++ {
+			sum += xs[i]
+		}
+		out[start+n-1] = sum / float64(n)
+		k := 2 / float64(n+1)
+		for i := start + n; i < len(xs); i++ {
+			out[i] = out[i-1] + k*(xs[i]-out[i-1])
+		}
+		return out
+	}
+	fast, slow := emaFrom(closes, 12, 14), emaFrom(closes, 26, 0)
+	line := make([]float64, len(closes))
+	for i := 25; i < len(closes); i++ {
+		line[i] = fast[i] - slow[i]
+	}
+	signal := emaFrom(line, 9, 25)
+	want(t, ind, "macd", line[39])
+	want(t, ind, "macd_signal", signal[39])
+	want(t, ind, "macd_hist", line[39]-signal[39])
 }
 
 func TestBBands(t *testing.T) {

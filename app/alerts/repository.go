@@ -30,6 +30,7 @@ type queued struct {
 	ruleState *ruleStateRow
 	symbol    *symbolRow
 	barrier   chan error
+	group     []queued // changes that must commit together (EnqueueAll)
 }
 
 type alertRow struct {
@@ -124,6 +125,24 @@ func (r *Repository) Enqueue(c Change) {
 	case r.queue <- it:
 	case <-r.stopped:
 		r.log.Warn("change dropped: writer already stopped")
+	}
+}
+
+// EnqueueAll queues changes that commit in one transaction, all or none:
+// a crash can never keep part of them. /eval/ticks uses it so a request's
+// alerts, rule states and symbol snapshots land together.
+func (r *Repository) EnqueueAll(changes []Change) {
+	if len(changes) == 0 {
+		return
+	}
+	group := make([]queued, len(changes))
+	for i, c := range changes {
+		group[i] = r.encode(c)
+	}
+	select {
+	case r.queue <- queued{group: group}:
+	case <-r.stopped:
+		r.log.Warn("changes dropped: writer already stopped", "count", len(changes))
 	}
 }
 
@@ -233,7 +252,15 @@ func (r *Repository) execBatch(ctx context.Context, batch []queued) error {
 	st := r.stmts
 	ruleStates := map[[2]string]*ruleStateRow{} // last state per (rule, symbol) wins
 	symbolStates := map[string]*symbolRow{}
+	var items []queued
 	for _, it := range batch {
+		if it.group != nil {
+			items = append(items, it.group...)
+		} else {
+			items = append(items, it)
+		}
+	}
+	for _, it := range items {
 		if a := it.alert; a != nil {
 			// Arguments: id, symbol, triggered, detected, vals, news, rule_id.
 			if _, err := st.alert.ExecContext(ctx, a.id, a.symbol, a.triggered, a.detected, a.vals, a.news, a.ruleID); err != nil {

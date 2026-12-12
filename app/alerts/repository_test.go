@@ -358,3 +358,42 @@ func TestNewsAndSeenRoundTrip(t *testing.T) {
 		t.Errorf("seen = %v", s)
 	}
 }
+
+// EnqueueAll is all or nothing: when one change of the group fails, none of
+// the group's alerts or states is stored (an /eval/ticks request never lands
+// half way).
+func TestEnqueueAllCommitsAllOrNothing(t *testing.T) {
+	ctx := context.Background()
+	repo := startRepo(t, filepath.Join(t.TempDir(), "a.db"))
+	repo.addRule(t, "r1", "u1")
+	at := time.Date(2026, 12, 12, 15, 0, 0, 0, time.UTC)
+	group := []Change{
+		{Alert: testAlert("r1", "EVAL:A", at)},
+		{RuleState: &RuleState{RuleID: "r1", Symbol: "EVAL:A", State: condition.State{Fired: true}}},
+		{Symbol: &SymbolState{Symbol: "EVAL:A", Data: []byte(`{"n":1}`)}},
+	}
+	if _, err := repo.db.Exec(`DROP TABLE symbol_state`); err != nil {
+		t.Fatal(err)
+	}
+	repo.EnqueueAll(group)
+	if err := repo.Barrier(ctx); err == nil {
+		t.Fatal("Barrier returned nil after a failed commit")
+	}
+	if got, _ := repo.List(ctx, "u1", time.Time{}); len(got) != 0 {
+		t.Fatalf("alert stored without its symbol state: %+v", got)
+	}
+	if states, _ := repo.LoadRuleStates(ctx); len(states) != 0 {
+		t.Fatalf("rule state stored without its symbol state: %+v", states)
+	}
+
+	if _, err := repo.db.Exec(`CREATE TABLE symbol_state (symbol TEXT PRIMARY KEY, data TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	repo.EnqueueAll(group)
+	repo.barrier(t)
+	got, _ := repo.List(ctx, "u1", time.Time{})
+	syms, _ := repo.LoadSymbolStates(ctx)
+	if len(got) != 1 || string(syms["EVAL:A"]) != `{"n":1}` {
+		t.Fatalf("after recovery: %d alerts, symbols %v", len(got), syms)
+	}
+}
