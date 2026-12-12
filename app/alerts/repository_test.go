@@ -285,3 +285,46 @@ func TestThroughput(t *testing.T) {
 		t.Errorf("throughput %.0f changes/s, want >= 10000", rate)
 	}
 }
+
+// BenchmarkWriter measures end-to-end changes/s: 8 producers enqueue an alert
+// plus a rule state each, then one Barrier waits for the commit.
+func BenchmarkWriter(b *testing.B) {
+	db, err := sqlite.Open(filepath.Join(b.TempDir(), "bench.db"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.Exec(`INSERT INTO rules(rule_id, user_id, name, symbols, condition, kind, created_at)
+		VALUES ('r1', 'u1', 'n', '[]', '{}', 'stream', 0)`); err != nil {
+		b.Fatal(err)
+	}
+	repo := NewRepository(db)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { repo.Start(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+
+	const workers = 8
+	base := time.Unix(10000, 0)
+	b.ResetTimer()
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := w; i < b.N; i += workers {
+				at := base.Add(time.Duration(i) * time.Millisecond)
+				repo.Enqueue(Change{
+					Alert: &Alert{RuleID: "r1", Symbol: fmt.Sprintf("S%d", i%100), TriggeredAt: at, DetectedAt: at,
+						Values: map[string]float64{"price": 1.5, "sma_20": 1.4}},
+					RuleState: &RuleState{RuleID: "r1", Symbol: "S1",
+						State: condition.State{Fired: true, Prev: []condition.Sample{{L: 1, R: 2, OK: true}}, AsOf: at}},
+				})
+			}
+		}()
+	}
+	wg.Wait()
+	if err := repo.Barrier(context.Background()); err != nil {
+		b.Fatal(err)
+	}
+}

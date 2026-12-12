@@ -9,8 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
-	"slices"
 	"time"
 
 	"alertengine/app/condition"
@@ -24,12 +22,25 @@ const (
 // errStopped is returned to Barrier callers once the writer has finished.
 var errStopped = errors.New("alerts writer stopped")
 
-// queued is one item on the writer's queue: either a change or a barrier
-// marker. The writer answers a marker after the commit that included it.
+// queued is one item on the writer's queue: a change or a barrier marker.
+// Changes are already serialized by Enqueue, so the writer only binds values.
+// The writer answers a marker after the commit that included it.
 type queued struct {
-	change  Change
-	barrier chan error
+	alert     *alertRow
+	ruleState *ruleStateRow
+	symbol    *symbolRow
+	barrier   chan error
 }
+
+type alertRow struct {
+	id, ruleID, symbol  string
+	triggered, detected int64 // unix nanoseconds
+	vals                string
+}
+
+type ruleStateRow struct{ ruleID, symbol, state string }
+
+type symbolRow struct{ symbol, data string }
 
 // Repository stores alerts and evaluation state. Writes go through one
 // group-commit writer goroutine, so SQLite sees a single writer doing a few
@@ -39,6 +50,11 @@ type Repository struct {
 	log     *slog.Logger
 	queue   chan queued
 	stopped chan struct{} // closed when Start has returned
+
+	// The writer goroutine's own connection and its prepared statements.
+	// Only the writer touches them.
+	conn  *sql.Conn
+	stmts *statements
 }
 
 // NewRepository returns an alerts repository on db.
@@ -55,6 +71,7 @@ func NewRepository(db *sql.DB) *Repository {
 // still queued and returns. It blocks: call it in its own goroutine.
 func (r *Repository) Start(ctx context.Context) {
 	defer close(r.stopped)
+	defer r.closeWriterConn()
 	for {
 		select {
 		case <-ctx.Done():
@@ -67,7 +84,10 @@ func (r *Repository) Start(ctx context.Context) {
 }
 
 // collect gathers the first item plus everything already queued. Under load
-// the queue fills while the previous commit runs, so batches grow by themselves.
+// the queue fills while the previous commit runs, so batches grow by
+// themselves. It never waits for more: a timed window that held deep batches
+// back for up to 20 ms made /eval/ticks ~20% slower at 8 clients (each client
+// waits for its commit), so it was removed.
 func (r *Repository) collect(first queued) []queued {
 	batch := []queued{first}
 	for len(batch) < maxBatchSize {
@@ -93,16 +113,53 @@ func (r *Repository) flushRemaining() {
 	}
 }
 
-// Enqueue queues a change for the next commit. It copies everything it
-// keeps (State.Prev, Values, Data), so callers may reuse their buffers.
+// Enqueue queues a change for the next commit. Serializing it here, on the
+// caller's goroutine, is also the copy: callers may reuse their buffers.
 // It blocks while the queue is full and never drops, except after the writer
 // has stopped (the process is shutting down), when it logs and drops.
 func (r *Repository) Enqueue(c Change) {
+	it := r.encode(c)
 	select {
-	case r.queue <- queued{change: copyChange(c)}:
+	case r.queue <- it:
 	case <-r.stopped:
 		r.log.Warn("change dropped: writer already stopped")
 	}
+}
+
+// encode turns a change into ready-to-bind values. A value that cannot be
+// encoded (NaN or Inf in JSON) is logged at Error: an alert then keeps empty
+// values rather than being lost, and a rule state is skipped.
+func (r *Repository) encode(c Change) queued {
+	var it queued
+	if a := c.Alert; a != nil {
+		values := a.Values
+		if values == nil {
+			values = map[string]float64{}
+		}
+		vals, err := json.Marshal(values)
+		if err != nil {
+			r.log.Error("alert values not encodable, storing none", "rule_id", a.RuleID, "err", err)
+			vals = []byte("{}")
+		}
+		id := a.ID
+		if id == "" {
+			id = newAlertID()
+		}
+		it.alert = &alertRow{id: id, ruleID: a.RuleID, symbol: a.Symbol,
+			triggered: a.TriggeredAt.UTC().UnixNano(), detected: a.DetectedAt.UTC().UnixNano(),
+			vals: string(vals)}
+	}
+	if rs := c.RuleState; rs != nil {
+		if state, err := json.Marshal(rs.State); err != nil {
+			r.log.Error("rule state not encodable, skipped", "rule_id", rs.RuleID, "symbol", rs.Symbol, "err", err)
+		} else {
+			it.ruleState = &ruleStateRow{ruleID: rs.RuleID, symbol: rs.Symbol, state: string(state)}
+		}
+	}
+	if s := c.Symbol; s != nil {
+		it.symbol = &symbolRow{symbol: s.Symbol, data: string(s.Data)}
+	}
+	return it
 }
 
 // Barrier returns once every change enqueued before the call is committed.
@@ -124,25 +181,6 @@ func (r *Repository) Barrier(ctx context.Context) error {
 	}
 }
 
-func copyChange(c Change) Change {
-	if c.Alert != nil {
-		a := *c.Alert
-		a.Values = maps.Clone(a.Values)
-		c.Alert = &a
-	}
-	if c.RuleState != nil {
-		s := *c.RuleState
-		s.State.Prev = slices.Clone(s.State.Prev)
-		c.RuleState = &s
-	}
-	if c.Symbol != nil {
-		s := *c.Symbol
-		s.Data = slices.Clone(s.Data)
-		c.Symbol = &s
-	}
-	return c
-}
-
 // commit writes a batch in one transaction and answers its barriers.
 // A failure is logged and handed to the waiting barriers; the writer goes on.
 func (r *Repository) commit(batch []queued) {
@@ -157,71 +195,115 @@ func (r *Repository) commit(batch []queued) {
 	}
 }
 
+// write runs one batch as BEGIN ... COMMIT on the writer's own connection.
 func (r *Repository) write(batch []queued) error {
-	tx, err := r.db.Begin()
-	if err != nil {
+	ctx := context.Background() // the final flush runs after Start's ctx is done
+	if err := r.ensureWriterConn(ctx); err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback() }()
-
-	stmts, err := prepareStatements(tx)
-	if err != nil {
+	if _, err := r.conn.ExecContext(ctx, "BEGIN"); err != nil {
+		r.closeWriterConn() // connection looks broken: reconnect and re-prepare next time
 		return err
 	}
-	defer stmts.close()
+	if err := r.execBatch(ctx, batch); err != nil {
+		if _, rbErr := r.conn.ExecContext(ctx, "ROLLBACK"); rbErr != nil {
+			r.closeWriterConn()
+		}
+		return err
+	}
+	if _, err := r.conn.ExecContext(ctx, "COMMIT"); err != nil {
+		if _, rbErr := r.conn.ExecContext(ctx, "ROLLBACK"); rbErr != nil {
+			r.closeWriterConn()
+		}
+		return err
+	}
+	return nil
+}
 
-	ruleStates := map[[2]string]RuleState{} // last state per (rule, symbol) wins
-	symbolStates := map[string]SymbolState{}
+func (r *Repository) execBatch(ctx context.Context, batch []queued) error {
+	st := r.stmts
+	ruleStates := map[[2]string]*ruleStateRow{} // last state per (rule, symbol) wins
+	symbolStates := map[string]*symbolRow{}
 	for _, it := range batch {
-		c := it.change
-		if c.Alert != nil {
-			if err := stmts.insertAlert(c.Alert); err != nil {
+		if a := it.alert; a != nil {
+			// Arguments: id, symbol, triggered, detected, vals, rule_id.
+			if _, err := st.alert.ExecContext(ctx, a.id, a.symbol, a.triggered, a.detected, a.vals, a.ruleID); err != nil {
 				return err
 			}
 		}
-		if c.RuleState != nil {
-			ruleStates[[2]string{c.RuleState.RuleID, c.RuleState.Symbol}] = *c.RuleState
+		if s := it.ruleState; s != nil {
+			ruleStates[[2]string{s.ruleID, s.symbol}] = s
 		}
-		if c.Symbol != nil {
-			symbolStates[c.Symbol.Symbol] = *c.Symbol
+		if s := it.symbol; s != nil {
+			symbolStates[s.symbol] = s
 		}
 	}
 	for _, s := range ruleStates {
-		if err := stmts.upsertRuleState(s); err != nil {
+		if _, err := st.ruleState.ExecContext(ctx, s.ruleID, s.symbol, s.state, s.ruleID); err != nil {
 			return err
 		}
 	}
 	for _, s := range symbolStates {
-		if err := stmts.upsertSymbolState(s); err != nil {
+		if _, err := st.symbolState.ExecContext(ctx, s.symbol, s.data); err != nil {
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
+}
+
+// ensureWriterConn opens the writer's connection and prepares the statements
+// once; they live until the connection breaks or the writer stops.
+func (r *Repository) ensureWriterConn(ctx context.Context) error {
+	if r.stmts != nil {
+		return nil
+	}
+	conn, err := r.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	stmts, err := prepareStatements(ctx, conn)
+	if err != nil {
+		_ = conn.Close()
+		return err
+	}
+	r.conn, r.stmts = conn, stmts
+	return nil
+}
+
+func (r *Repository) closeWriterConn() {
+	if r.stmts != nil {
+		r.stmts.close()
+		r.stmts = nil
+	}
+	if r.conn != nil {
+		_ = r.conn.Close()
+		r.conn = nil
+	}
 }
 
 type statements struct {
 	alert, ruleState, symbolState *sql.Stmt
 }
 
-func prepareStatements(tx *sql.Tx) (*statements, error) {
+func prepareStatements(ctx context.Context, conn *sql.Conn) (*statements, error) {
 	s := &statements{}
 	var err error
 	// The user comes from the rule row, and no row means the rule was deleted:
 	// then nothing is inserted.
-	s.alert, err = tx.Prepare(`INSERT INTO alerts
+	s.alert, err = conn.PrepareContext(ctx, `INSERT INTO alerts
 		(alert_id, user_id, rule_id, symbol, triggered_at, detected_at, vals)
 		SELECT ?, user_id, rule_id, ?, ?, ?, ? FROM rules WHERE rule_id = ?`)
 	if err != nil {
 		return nil, err
 	}
-	s.ruleState, err = tx.Prepare(`INSERT INTO rule_state (rule_id, symbol, state)
+	s.ruleState, err = conn.PrepareContext(ctx, `INSERT INTO rule_state (rule_id, symbol, state)
 		SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM rules WHERE rule_id = ?)
 		ON CONFLICT (rule_id, symbol) DO UPDATE SET state = excluded.state`)
 	if err != nil {
 		s.close()
 		return nil, err
 	}
-	s.symbolState, err = tx.Prepare(`INSERT INTO symbol_state (symbol, data) VALUES (?, ?)
+	s.symbolState, err = conn.PrepareContext(ctx, `INSERT INTO symbol_state (symbol, data) VALUES (?, ?)
 		ON CONFLICT (symbol) DO UPDATE SET data = excluded.data`)
 	if err != nil {
 		s.close()
@@ -238,47 +320,12 @@ func (s *statements) close() {
 	}
 }
 
-func (s *statements) insertAlert(a *Alert) error {
-	id := a.ID
-	if id == "" {
-		var err error
-		if id, err = newAlertID(); err != nil {
-			return err
-		}
-	}
-	values := a.Values
-	if values == nil {
-		values = map[string]float64{}
-	}
-	vals, err := json.Marshal(values)
-	if err != nil {
-		return fmt.Errorf("alert values: %w", err)
-	}
-	_, err = s.alert.Exec(id, a.Symbol, a.TriggeredAt.UTC().UnixNano(),
-		a.DetectedAt.UTC().UnixNano(), string(vals), a.RuleID)
-	return err
-}
-
-func (s *statements) upsertRuleState(rs RuleState) error {
-	state, err := json.Marshal(rs.State)
-	if err != nil {
-		return fmt.Errorf("rule state: %w", err)
-	}
-	_, err = s.ruleState.Exec(rs.RuleID, rs.Symbol, string(state), rs.RuleID)
-	return err
-}
-
-func (s *statements) upsertSymbolState(ss SymbolState) error {
-	_, err := s.symbolState.Exec(ss.Symbol, string(ss.Data))
-	return err
-}
-
-func newAlertID() (string, error) {
+// newAlertID returns "a_" plus 16 random hex characters. crypto/rand.Read
+// never returns an error (Go 1.24+), so there is none to handle.
+func newAlertID() string {
 	var b [8]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "", err
-	}
-	return "a_" + hex.EncodeToString(b[:]), nil
+	_, _ = rand.Read(b[:])
+	return "a_" + hex.EncodeToString(b[:])
 }
 
 // List returns a user's alerts with detected_at >= since, oldest first.
