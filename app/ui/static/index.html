@@ -3,179 +3,296 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
 <title>Alert Engine</title>
 <style>
 :root {
-  --bg: #f4f6f9; --panel: #ffffff; --panel2: #f0f3f7; --line: #dde3ea; --text: #17202b; --muted: #637083;
-  --accent: #1f6feb; --accent-text: #ffffff; --up: #0f8a5f; --down: #c93b3b; --warn: #a96b00;
-  --stream: #1f6feb; --daily: #7a4bd8; --new: #fff6c8; --radius: 8px;
-  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #0e1319; --panel: #161d26; --panel2: #1c2530; --line: #2a3644; --text: #e4eaf1; --muted: #8b99aa;
-    --accent: #4c8dff; --accent-text: #08101a; --up: #3ccf91; --down: #ff6b6b; --warn: #e0a43a;
-    --stream: #6aa4ff; --daily: #b494ff; --new: #3a3410;
-  }
+  /* Contract Note: security-tint form stock, ticket paper, navy ink, carbon violet figures, stamp red. */
+  --stock: #e3eae1;       /* page ground: tinted form stock */
+  --stock-deep: #d3ddd1;  /* field fills, header rules */
+  --paper: #fbfcf8;       /* ticket and ledger paper */
+  --rule: #b9c5b8;        /* 1px hairlines between fields */
+  --rule-strong: #17233b; /* heavy rule under section heads */
+  --ink: #17233b;         /* navy-black ink */
+  --ink-2: #44526a;       /* secondary ink (labels, meta) */
+  --carbon: #4a3d8f;      /* every recorded figure: serials, values, times */
+  --stamp: #b3261e;       /* FIRED / VOID / rejected */
+  --daily: #3f5a1c;       /* daily-rule ink */
+  --ok: #1d6b3a;
+  --sans: "Helvetica Neue", Helvetica, Arial, system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+  --gap: 24px;
 }
 * { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-button, input, select, textarea { font: inherit; color: inherit; }
+html { background: var(--stock); }
+body { margin: 0; color: var(--ink); font: 14px/1.45 var(--sans); caret-color: var(--carbon); -webkit-font-smoothing: antialiased; }
+::selection { background: color-mix(in srgb, var(--carbon) 22%, transparent); color: var(--ink); }
+* { scrollbar-width: thin; scrollbar-color: var(--rule) transparent; }
+button, input, select, textarea { font: inherit; color: inherit; border-radius: 0; }
 button { cursor: pointer; }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+:focus-visible { outline: 2px solid var(--carbon); outline-offset: 2px; }
+a { color: inherit; text-underline-offset: 3px; text-decoration-thickness: 1px; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.num { font-family: var(--mono); font-variant-numeric: tabular-nums; color: var(--carbon); }
+svg.i { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 1.75; stroke-linecap: square; flex: none; }
 
-header { display: flex; align-items: center; gap: 16px; padding: 10px 20px; background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; flex-wrap: wrap; }
-header h1 { font-size: 16px; margin: 0; letter-spacing: .02em; }
+/* ---------- header: the navy ink bar ---------- */
+header { display: flex; align-items: center; gap: 20px; padding: 0 var(--gap); height: 56px; background: var(--ink); color: var(--paper); position: sticky; top: 0; z-index: 5; }
+header h1 { margin: 0; font-size: 14px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; }
 header .spacer { flex: 1; }
-.user { display: flex; align-items: center; gap: 8px; }
-.status { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
-.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
-.dot.ok { background: var(--up); } .dot.bad { background: var(--down); }
+.trader { display: flex; align-items: center; gap: 8px; font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: #c3cbe0; }
+.trader input[type=text] { width: 160px; height: 32px; padding: 0 10px; background: #233150; border: 1px solid #3b4a6b; color: var(--paper); font: 13px var(--mono); letter-spacing: 0; text-transform: none; }
+.trader input[type=text]:focus { border-color: #9a8ee0; outline: none; }
+header a { font-size: 13px; color: #c3cbe0; }
+header a:hover { color: var(--paper); }
+.status { display: flex; align-items: center; gap: 8px; font: 12px var(--mono); color: #c3cbe0; min-width: 0; }
+.dot { width: 8px; height: 8px; background: #6b7896; flex: none; }
+.dot.ok { background: #7fd49b; }
+.dot.bad { background: #ff8f86; }
+#status { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40ch; }
 
-main { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 16px; padding: 16px 20px; max-width: 1400px; margin: 0 auto; align-items: start; }
-@media (max-width: 900px) { main { grid-template-columns: 1fr; padding: 12px; } }
-.col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
-.feed-col { position: sticky; top: 64px; }
-@media (max-width: 900px) { .feed-col { position: static; } }
+/* ---------- layout ---------- */
+main { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: var(--gap); padding: var(--gap); max-width: 1560px; margin: 0 auto; align-items: start; }
+.col { display: flex; flex-direction: column; gap: var(--gap); min-width: 0; }
+.ledger-col { position: sticky; top: calc(56px + var(--gap)); }
+@media (max-width: 980px) {
+  main { grid-template-columns: 1fr; padding: 16px; gap: 16px; }
+  .ledger-col { position: static; order: -1; }
+  header { gap: 12px; padding: 0 16px; }
+  header a { display: none; }
+}
+@media (max-width: 640px) {
+  header h1 { font-size: 12px; letter-spacing: .1em; white-space: nowrap; }
+  .trader label { display: none; }
+  .trader input[type=text] { width: 120px; }
+  #status { display: none; }
+  .sheet-head .hint { display: none; }
+}
 
-section.card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; }
-section.card > h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 12px; display: flex; align-items: center; gap: 8px; }
-.badge { background: var(--accent); color: var(--accent-text); border-radius: 999px; padding: 0 8px; font-size: 12px; font-weight: 600; text-transform: none; letter-spacing: 0; }
-.badge.zero { background: var(--panel2); color: var(--muted); }
+/* ---------- paper sheets ---------- */
+.sheet { background: var(--paper); border: 1px solid var(--rule); box-shadow: 0 1px 2px rgba(23, 35, 59, .06), 0 8px 24px -12px rgba(23, 35, 59, .18); }
+.sheet-head { display: flex; align-items: baseline; gap: 12px; padding: 14px 18px 10px; border-bottom: 2px solid var(--rule-strong); }
+.sheet-head h2 { margin: 0; font-size: 13px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
+.sheet-head .count { font: 13px var(--mono); color: var(--carbon); }
+.sheet-head .spacer { flex: 1; }
+.label { display: block; font-size: 11px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--ink-2); margin: 0 0 6px; }
+.hint { color: var(--ink-2); font-size: 12px; }
 
-input[type=text], input[type=number], select, textarea { background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; min-width: 0; }
-input[type=number] { width: 90px; }
+/* ---------- controls ---------- */
+input[type=text], input[type=number], select, textarea { background: #fff; border: 1px solid var(--rule); height: 32px; padding: 0 8px; min-width: 0; }
+input:hover, select:hover, textarea:hover { border-color: var(--ink-2); }
+input:focus, select:focus, textarea:focus { border-color: var(--carbon); outline: 1px solid var(--carbon); outline-offset: 0; }
+input::placeholder, textarea::placeholder { color: #6a7688; }
 select { padding-right: 4px; }
-textarea { width: 100%; font-family: var(--mono); font-size: 12.5px; min-height: 260px; resize: vertical; }
-label.field { display: block; font-size: 12px; color: var(--muted); margin: 0 0 4px; }
-.btn { border: 1px solid var(--line); background: var(--panel2); border-radius: 6px; padding: 6px 12px; }
-.btn:hover { border-color: var(--accent); }
-.btn.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); font-weight: 600; }
-.btn.small { padding: 2px 8px; font-size: 12px; }
-.btn.danger:hover, .btn.danger.armed { border-color: var(--down); color: var(--down); }
-.btn.ghost { background: transparent; }
-.btn[disabled] { opacity: .55; cursor: wait; }
+input[type=number] { width: 72px; font-family: var(--mono); }
+textarea { width: 100%; height: auto; padding: 10px 12px; font: 12.5px/1.55 var(--mono); min-height: 280px; resize: vertical; }
+.btn { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 14px; border: 1px solid var(--ink); background: var(--paper); font-size: 13px; font-weight: 600; transition: background-color .12s, color .12s; }
+.btn:hover { background: var(--ink); color: var(--paper); }
+.btn.primary { background: var(--ink); color: var(--paper); height: 38px; padding: 0 22px; letter-spacing: .08em; text-transform: uppercase; font-size: 12.5px; font-weight: 700; }
+.btn.primary:hover { background: #24345a; }
+.btn.small { height: 26px; padding: 0 9px; font-size: 12px; font-weight: 600; }
+.btn.quiet { border-color: var(--rule); color: var(--ink-2); }
+.btn.quiet:hover { border-color: var(--ink); background: var(--paper); color: var(--ink); }
+.btn.danger:hover, .btn.danger.armed { border-color: var(--stamp); background: var(--stamp); color: #fff; }
+.btn.icon { width: 26px; padding: 0; justify-content: center; }
+.btn[disabled] { opacity: .55; cursor: progress; }
 
-/* builder */
-.row { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
-.row > * { flex: 1 1 200px; }
-.chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 5px; background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; }
-.chips input { border: 0; background: transparent; flex: 1 1 120px; padding: 3px 4px; outline: none; }
-.chips:focus-within { outline: 2px solid var(--accent); }
-.chip { display: inline-flex; align-items: center; gap: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 999px; padding: 1px 4px 1px 10px; font-weight: 600; }
-.chip button { border: 0; background: transparent; color: var(--muted); padding: 0 4px; font-size: 15px; line-height: 1; }
-.templates { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; align-items: center; }
-.templates span { color: var(--muted); font-size: 12px; margin-right: 2px; }
-.templates .btn { border-radius: 999px; font-size: 12.5px; padding: 3px 10px; }
+/* symbol suggestions */
+.symbox { position: relative; }
+.suggest { position: absolute; z-index: 4; left: 0; width: max(100%, min(440px, calc(100vw - 32px))); top: calc(100% + 2px); margin: 0; padding: 0; list-style: none; background: var(--paper); border: 1px solid var(--ink); box-shadow: 0 10px 28px -10px rgba(23, 35, 59, .35); max-height: 320px; overflow: auto; }
+.suggest li { display: grid; grid-template-columns: minmax(84px, auto) minmax(0, 1fr) auto; gap: 10px; align-items: baseline; padding: 7px 10px; cursor: pointer; border-bottom: 1px solid color-mix(in srgb, var(--rule) 60%, transparent); }
+.suggest li:last-child { border-bottom: 0; }
+.suggest li[aria-selected=true] { background: var(--ink); color: var(--paper); }
+.suggest li[aria-selected=true] .s-meta, .suggest li[aria-selected=true] .s-name { color: #c3cbe0; }
+.suggest .s-sym { font: 600 13px var(--mono); }
+.suggest .s-sym mark { background: none; color: inherit; text-decoration: underline; text-decoration-color: var(--carbon); text-decoration-thickness: 2px; text-underline-offset: 3px; }
+.suggest .s-name { color: var(--ink-2); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.suggest .s-meta { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-2); white-space: nowrap; }
+.suggest .s-note { display: block; padding: 8px 10px; color: var(--ink-2); font-size: 12px; cursor: default; }
+@media (max-width: 640px) { .suggest li { grid-template-columns: auto minmax(0, 1fr); } .suggest .s-meta { display: none; } }
 
-.group { border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; background: color-mix(in srgb, var(--panel2) 55%, transparent); }
-.group.any { border-left-color: var(--warn); }
-.group-head { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; flex-wrap: wrap; }
-.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
-.seg button { border: 0; background: var(--panel); padding: 3px 10px; font-size: 12.5px; }
-.seg button[aria-pressed=true] { background: var(--accent); color: var(--accent-text); font-weight: 600; }
+/* ---------- ticket (rule builder) ---------- */
+.templates { display: flex; flex-wrap: wrap; gap: 6px; padding: 12px 18px; border-bottom: 1px solid var(--rule); align-items: center; background: color-mix(in srgb, var(--stock) 45%, var(--paper)); }
+.templates .label { margin: 0 6px 0 0; }
+.templates .btn { height: 28px; padding: 0 10px; font-weight: 500; font-size: 12.5px; border-color: var(--rule); background: var(--paper); }
+.templates .btn:hover { border-color: var(--ink); background: var(--ink); color: var(--paper); }
+.fields { display: grid; grid-template-columns: 1fr 1.3fr; border-bottom: 1px solid var(--rule); }
+.fields > div { padding: 12px 18px 14px; min-width: 0; }
+.fields > div + div { border-left: 1px solid var(--rule); }
+@media (max-width: 640px) { .fields { grid-template-columns: 1fr; } .fields > div + div { border-left: 0; border-top: 1px solid var(--rule); } }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; min-height: 32px; padding: 3px; background: #fff; border: 1px solid var(--rule); cursor: text; }
+.chips:focus-within { border-color: var(--carbon); outline: 1px solid var(--carbon); }
+.chips input { border: 0; outline: 0; background: transparent; flex: 1 1 120px; height: 24px; padding: 0 5px; font-family: var(--mono); }
+.chips input:focus { outline: 0; }
+.chip { display: inline-flex; align-items: center; gap: 2px; height: 24px; padding: 0 2px 0 8px; border: 1px solid var(--ink); background: var(--paper); font: 600 12.5px var(--mono); }
+.chip button { display: inline-flex; border: 0; background: transparent; color: var(--ink-2); padding: 4px; }
+.chip button:hover { color: var(--stamp); }
+.chip svg.i { width: 11px; height: 11px; }
+
+.cond-area { padding: 14px 18px 4px; }
+.group { border: 1px solid var(--rule); margin-bottom: 10px; background: #fff; }
+.group .group { margin: 0 10px 10px; background: var(--paper); }
+.group-head { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-bottom: 1px solid var(--rule); flex-wrap: wrap; background: color-mix(in srgb, var(--stock) 40%, #fff); }
 .group-head .spacer { flex: 1; }
-.cmp { display: flex; gap: 8px; align-items: flex-start; flex-wrap: wrap; padding: 8px; margin-bottom: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
-.cmp > .op { align-self: center; }
-.cmp > .del { margin-left: auto; align-self: center; }
-.operand { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; padding: 4px; border: 1px dashed var(--line); border-radius: 6px; }
-.operand .mini { display: flex; flex-direction: column; font-size: 11px; color: var(--muted); }
-.operand input[type=text] { width: 190px; }
-.operand input.field-path { width: 260px; max-width: 100%; font-family: var(--mono); font-size: 12.5px; }
-.preview { margin: 12px 0; padding: 10px 12px; border-radius: 6px; background: var(--panel2); border-left: 4px solid var(--up); font-size: 14px; }
-.preview .kind { margin-left: 6px; }
-.error { color: var(--down); background: color-mix(in srgb, var(--down) 12%, transparent); border: 1px solid var(--down); border-radius: 6px; padding: 8px 10px; margin: 8px 0; white-space: pre-wrap; word-break: break-word; }
-.actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.seg { display: inline-flex; border: 1px solid var(--ink); }
+.seg button { border: 0; background: transparent; height: 24px; padding: 0 10px; font-size: 11.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+.seg button + button { border-left: 1px solid var(--ink); }
+.seg button[aria-pressed=true] { background: var(--ink); color: var(--paper); }
+.seg button[aria-pressed=false]:hover { background: var(--stock); }
+.cmp { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 10px 8px; }
+.cmp + .cmp { border-top: 1px dashed var(--rule); }
+.group > .group { margin-top: 10px; }
+.cmp > .del { margin-left: auto; }
+.cmp .op select { font-weight: 700; }
+.operand { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.operand > select:first-child { background: var(--stock); border-color: var(--stock-deep); font-size: 12.5px; color: var(--ink-2); font-weight: 600; }
+.operand input.value { width: 96px; font-family: var(--mono); color: var(--carbon); }
+.operand input.field-path { width: 280px; max-width: 100%; font: 12.5px var(--mono); }
+
+.reads { display: flex; gap: 12px; align-items: baseline; margin: 4px 18px 14px; padding: 10px 12px; border: 1px solid var(--rule); background: color-mix(in srgb, var(--stock) 35%, var(--paper)); }
+.reads .label { margin: 0; flex: none; }
+.reads .text { flex: 1; min-width: 0; word-break: break-word; }
+.reads .text b { font-family: var(--mono); font-weight: 600; }
+.kind { display: inline-block; flex: none; font-size: 11px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; padding: 1px 6px; border: 1px solid currentColor; white-space: nowrap; }
+.kind.stream { color: var(--ink); }
+.kind.daily { color: var(--daily); }
+
+.error { margin: 0 18px 14px; padding: 10px 12px; border: 1px solid var(--stamp); background: color-mix(in srgb, var(--stamp) 7%, var(--paper)); color: #8d1d17; white-space: pre-wrap; word-break: break-word; }
+.error::before { content: "Rejected"; display: block; font-size: 11px; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; margin-bottom: 2px; }
+.actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 12px 18px 16px; border-top: 1px solid var(--rule); }
 .actions .spacer { flex: 1; }
-.hint { color: var(--muted); font-size: 12px; }
+#createhint { font: 12px var(--mono); color: var(--ok); }
 
-/* lists */
-.empty { color: var(--muted); padding: 18px 4px; text-align: center; }
-.rule { border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; margin-bottom: 8px; }
-.rule-top { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.rule-name { font-weight: 600; flex: 1 1 160px; word-break: break-word; }
-.kind { font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px; border: 1px solid currentColor; text-transform: uppercase; letter-spacing: .04em; }
-.kind.stream { color: var(--stream); } .kind.daily { color: var(--daily); }
-.rule-cond { margin: 6px 0; color: var(--text); }
-.rule-meta { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; color: var(--muted); font-size: 12px; }
-.sym { font-family: var(--mono); font-size: 12px; background: var(--panel2); border-radius: 4px; padding: 0 5px; margin-right: 3px; color: var(--text); }
-.bt { margin-top: 8px; border-top: 1px dashed var(--line); padding-top: 8px; font-size: 13px; }
+/* ---------- register (armed rules) ---------- */
+.empty { padding: 28px 18px; color: var(--ink-2); }
+.empty b { display: block; color: var(--ink); margin-bottom: 2px; }
+.rule { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 16px; padding: 12px 18px; border-bottom: 1px solid var(--rule); position: relative; }
+.rule:last-child { border-bottom: 0; }
+.rule-name { font-weight: 700; word-break: break-word; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.rule-cond { grid-column: 1; color: var(--ink); font-size: 13px; word-break: break-word; }
+.rule-meta { grid-column: 1; display: flex; gap: 10px; flex-wrap: wrap; align-items: center; color: var(--ink-2); font-size: 12px; }
+.rule-actions { grid-column: 2; grid-row: 1 / span 3; display: flex; gap: 6px; align-items: flex-start; }
+.sym { font: 600 12px var(--mono); padding: 0 5px; border: 1px solid var(--rule); background: #fff; color: var(--ink); white-space: nowrap; }
+.syms { display: inline-flex; gap: 4px; flex-wrap: wrap; }
+.rule.void { color: var(--ink-2); }
+.rule.void .rule-name, .rule.void .rule-cond { text-decoration: line-through; text-decoration-color: var(--stamp); }
+.rule.void .rule-actions { align-items: center; }
+.bt { grid-column: 1 / -1; margin-top: 8px; border: 1px solid var(--rule); background: #fff; font-size: 13px; }
+.bt-head { padding: 8px 10px; border-bottom: 1px solid var(--rule); color: var(--ink-2); font-size: 12px; }
+.bt-body { max-height: 260px; overflow: auto; }
 .bt table { border-collapse: collapse; width: 100%; }
-.bt td, .bt th { text-align: left; padding: 2px 8px 2px 0; font-size: 12.5px; vertical-align: top; }
+.bt td { padding: 6px 10px; border-bottom: 1px solid color-mix(in srgb, var(--rule) 60%, transparent); vertical-align: top; font-size: 12.5px; }
+.bt p { margin: 0; padding: 10px; }
+@media (max-width: 640px) { .rule { grid-template-columns: 1fr; } .rule-actions { grid-column: 1; grid-row: auto; } }
 
-.alert { border: 1px solid var(--line); border-left: 4px solid var(--up); border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; background: var(--panel); }
-.alert.new { animation: flash 2.4s ease-out; }
-@keyframes flash { 0%, 60% { background: var(--new); } 100% { background: var(--panel); } }
-.alert-top { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
-.alert-top b { flex: 1 1 120px; word-break: break-word; }
-.alert .when { color: var(--muted); font-size: 12px; }
-.vals { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
-.val { font-family: var(--mono); font-size: 12px; background: var(--panel2); border-radius: 4px; padding: 0 6px; }
-.feed { max-height: calc(100vh - 190px); overflow: auto; padding-right: 2px; }
-@media (max-width: 900px) { .feed { max-height: none; } }
-@media (prefers-reduced-motion: reduce) { .alert.new { animation: none; background: var(--new); } }
+/* ---------- the stamp ---------- */
+.stamp { display: inline-block; font: 800 11.5px/1 var(--sans); letter-spacing: .18em; text-transform: uppercase; color: var(--stamp); border: 2px solid var(--stamp); padding: 3px 5px 2px 7px; transform: rotate(-5deg); opacity: .88; mix-blend-mode: multiply; white-space: nowrap; }
+.stamp.thump { animation: thump .5s cubic-bezier(.16, 1, .3, 1) both; }
+@keyframes thump {
+  0% { transform: rotate(-12deg) scale(2.2); opacity: 0; filter: blur(3px); }
+  55% { transform: rotate(-5deg) scale(.94); opacity: .95; filter: blur(0); }
+  100% { transform: rotate(-5deg) scale(1); opacity: .88; }
+}
+
+/* ---------- ledger (confirmations) ---------- */
+.ledger-scroll { max-height: calc(100vh - 56px - var(--gap) * 2 - 52px); overflow: auto; }
+@media (max-width: 980px) { .ledger-scroll { max-height: 70vh; } }
+table.ledger { width: 100%; border-collapse: collapse; font-size: 13px; table-layout: fixed; }
+.ledger thead th { position: sticky; top: 0; z-index: 1; background: var(--paper); text-align: left; font-size: 11px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--ink-2); padding: 9px 10px 7px; border-bottom: 1px solid var(--rule-strong); }
+.ledger th:first-child, .ledger td:first-child { padding-left: 18px; }
+.ledger th:last-child, .ledger td:last-child { padding-right: 18px; }
+.ledger col.c-no { width: 84px; } .ledger col.c-when { width: 132px; }
+.ledger td { padding: 10px; border-bottom: 1px solid var(--rule); vertical-align: top; }
+.ledger td.no { font: 13px var(--mono); color: var(--carbon); }
+.ledger .rname { font-weight: 700; word-break: break-word; }
+.ledger .rsub { display: flex; gap: 6px; align-items: center; margin-top: 3px; flex-wrap: wrap; }
+.ledger .when { font: 12.5px/1.35 var(--mono); color: var(--carbon); }
+.ledger .when small { display: block; font-size: 11px; color: var(--ink-2); }
+.ledger tr.stamped td { background: color-mix(in srgb, var(--stamp) 5%, var(--paper)); }
+.ledger tr.fresh td { animation: settle 3s ease-out both; }
+@keyframes settle { from { background: color-mix(in srgb, var(--stamp) 12%, var(--paper)); } }
+.vals { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 4px; }
+.val { font: 12px var(--mono); color: var(--ink-2); overflow-wrap: anywhere; }
+.val b { font-weight: 600; color: var(--carbon); }
+.ledger .empty { text-align: left; }
+@media (max-width: 640px) { .ledger col.c-no { width: 64px; } .ledger col.c-when { width: 104px; } .ledger td:first-child, .ledger th:first-child { padding-left: 12px; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .stamp.thump, .ledger tr.fresh td { animation: none; }
+  .btn { transition: none; }
+}
 </style>
 </head>
 <body>
 <header>
   <h1>Alert Engine</h1>
-  <div class="user">
-    <label for="user" class="hint">Trader</label>
-    <input id="user" type="text" autocomplete="off" spellcheck="false" style="width:150px">
+  <div class="trader">
+    <label for="user">Trader</label>
+    <input id="user" type="text" autocomplete="off" spellcheck="false">
   </div>
   <div class="spacer"></div>
-  <a class="hint" href="/openapi.json" target="_blank" rel="noopener">API (OpenAPI)</a>
+  <a href="/openapi.json" target="_blank" rel="noopener">API · OpenAPI</a>
   <div class="status" role="status"><span id="dot" class="dot"></span><span id="status">connecting…</span></div>
 </header>
 
 <main>
   <div class="col">
-    <!-- Rule builder -->
-    <section class="card" aria-labelledby="h-new">
-      <h2 id="h-new">New rule</h2>
-      <div class="templates" id="templates" role="group" aria-label="Quick templates"><span>Quick start:</span></div>
-      <div class="row">
+    <!-- Rule ticket -->
+    <section class="sheet" aria-labelledby="h-new">
+      <div class="sheet-head"><h2 id="h-new">New rule</h2><span class="spacer"></span><span id="ticketkind"></span></div>
+      <div class="templates" id="templates" role="group" aria-label="Quick start templates"><span class="label">Quick start</span></div>
+      <div class="fields">
         <div>
-          <label class="field" for="rname">Name (optional)</label>
-          <input id="rname" type="text" style="width:100%" autocomplete="off">
+          <label class="label" for="symin">Symbols</label>
+          <div class="symbox">
+            <div class="chips" id="chips"><input id="symin" type="text" placeholder="EUR/USD, BTC/USD, AAPL" autocomplete="off" spellcheck="false"
+              role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="symlist" aria-describedby="symhint"></div>
+            <ul class="suggest" id="symlist" role="listbox" aria-label="Symbol suggestions" hidden></ul>
+          </div>
+          <span class="sr" id="symhint">Type part of a symbol or company name; use arrow keys to pick a suggestion, Enter to add.</span>
         </div>
         <div>
-          <label class="field" for="symin">Symbols (type, then Enter)</label>
-          <div class="chips" id="chips"><input id="symin" type="text" placeholder="EUR/USD, BTC/USD, AAPL" autocomplete="off" spellcheck="false"></div>
+          <label class="label" for="rname">Rule name <span style="font-weight:500;letter-spacing:.04em;text-transform:none">(optional)</span></label>
+          <input id="rname" type="text" style="width:100%" autocomplete="off">
         </div>
       </div>
 
-      <div id="visual">
-        <label class="field">Fire when</label>
+      <div class="cond-area" id="visual">
+        <span class="label">Fire when</span>
         <div id="editor"></div>
       </div>
-      <div id="jsonbox" hidden>
-        <label class="field" for="json">Rule JSON (name, symbols, condition)</label>
+      <div class="cond-area" id="jsonbox" hidden>
+        <label class="label" for="json">Rule JSON · name, symbols, condition</label>
         <textarea id="json" spellcheck="false"></textarea>
       </div>
 
-      <div class="preview" id="preview" aria-live="polite"></div>
+      <div class="reads" aria-live="polite"><span class="label">Reads</span><span class="text" id="preview"></span></div>
       <div id="formerror" class="error" role="alert" hidden></div>
       <div class="actions">
-        <button class="btn primary" id="create" type="button">Create rule</button>
-        <button class="btn ghost" id="jsontoggle" type="button" aria-pressed="false">JSON</button>
+        <button class="btn primary" id="create" type="button">Arm rule</button>
+        <button class="btn quiet" id="jsontoggle" type="button" aria-pressed="false">Edit as JSON</button>
         <span class="spacer"></span>
-        <span class="hint" id="createhint"></span>
+        <span id="createhint" role="status"></span>
       </div>
     </section>
 
-    <!-- Active rules -->
-    <section class="card" aria-labelledby="h-rules">
-      <h2 id="h-rules">Active rules <span class="badge zero" id="rulecount">0</span></h2>
+    <!-- Armed rules register -->
+    <section class="sheet" aria-labelledby="h-rules">
+      <div class="sheet-head"><h2 id="h-rules">Armed rules</h2><span class="count" id="rulecount">0</span></div>
       <div id="rules"></div>
     </section>
   </div>
 
-  <div class="col feed-col">
-    <section class="card" aria-labelledby="h-alerts">
-      <h2 id="h-alerts">Alerts <span class="badge zero" id="alertcount">0</span></h2>
-      <div class="feed" id="alerts" aria-live="polite"></div>
+  <div class="col ledger-col">
+    <section class="sheet" aria-labelledby="h-alerts">
+      <div class="sheet-head"><h2 id="h-alerts">Confirmations</h2><span class="count" id="alertcount">0</span><span class="spacer"></span><span class="hint">each firing recorded once</span></div>
+      <div class="ledger-scroll">
+        <table class="ledger">
+          <colgroup><col class="c-no"><col><col class="c-when"></colgroup>
+          <thead><tr><th scope="col">No.</th><th scope="col">Rule · symbol · values</th><th scope="col">Triggered</th></tr></thead>
+          <tbody id="alerts" aria-live="polite"></tbody>
+        </table>
+      </div>
     </section>
   </div>
 </main>
@@ -212,6 +329,20 @@ function select(options, value, onChange, label) {
   el.value = value;
   el.addEventListener("change", () => onChange(el.value));
   return el;
+}
+
+// Drawn icons (one stroke weight) instead of glyphs.
+const SVGNS = "http://www.w3.org/2000/svg";
+const ICONS = { x: "M4 4l8 8M12 4l-8 8", plus: "M8 3v10M3 8h10" };
+function icon(name) {
+  const s = document.createElementNS(SVGNS, "svg");
+  s.setAttribute("viewBox", "0 0 16 16");
+  s.setAttribute("class", "i");
+  s.setAttribute("aria-hidden", "true");
+  const p = document.createElementNS(SVGNS, "path");
+  p.setAttribute("d", ICONS[name]);
+  s.append(p);
+  return s;
 }
 
 function fmtNum(n) {
@@ -379,7 +510,9 @@ const state = {
   root: group("all", [cmp(newPrice(), "crosses_above", newValue())]),
   jsonMode: false,
   rules: [],
+  voided: [],          // rules deleted this session: kept on the sheet, struck through
   alerts: new Map(),   // alert_id -> alert
+  stamped: new Set(),  // alert ids that arrived while the page was open
   since: null,         // newest detected_at seen (ISO string)
   firstLoad: true,
   epoch: 0,            // bumped when switching user to drop stale responses
@@ -396,14 +529,15 @@ function renderEditor() {
 function renderGroup(g, parent) {
   const head = h("div", { class: "group-head" },
     h("span", { class: "seg", role: "group", "aria-label": "Match mode" },
-      ...[["all", "ALL (AND)"], ["any", "ANY (OR)"]].map(([mode, text]) =>
+      ...[["all", "All"], ["any", "Any"]].map(([mode, text]) =>
         h("button", { type: "button", "aria-pressed": String(g.mode === mode),
+          title: mode === "all" ? "Every condition must hold (AND)" : "At least one condition must hold (OR)",
           onclick: () => { g.mode = mode; renderEditor(); } }, text))),
-    h("span", { class: "hint" }, "of the following"),
+    h("span", { class: "hint" }, g.mode === "all" ? "of these hold (AND)" : "of these holds (OR)"),
     h("span", { class: "spacer" }),
-    h("button", { class: "btn small", type: "button", onclick: () => { g.children.push(cmp(newPrice(), "gt", newValue())); renderEditor(); } }, "+ Condition"),
-    h("button", { class: "btn small", type: "button", onclick: () => { g.children.push(group(g.mode === "all" ? "any" : "all", [cmp(newPrice(), "gt", newValue())])); renderEditor(); } }, "+ Group"),
-    parent ? h("button", { class: "btn small danger", type: "button", "aria-label": "Remove group", onclick: () => { removeChild(parent, g); renderEditor(); } }, "✕") : null);
+    h("button", { class: "btn small quiet", type: "button", onclick: () => { g.children.push(cmp(newPrice(), "gt", newValue())); renderEditor(); } }, icon("plus"), "Condition"),
+    h("button", { class: "btn small quiet", type: "button", onclick: () => { g.children.push(group(g.mode === "all" ? "any" : "all", [cmp(newPrice(), "gt", newValue())])); renderEditor(); } }, icon("plus"), "Group"),
+    parent ? h("button", { class: "btn small icon danger", type: "button", "aria-label": "Remove group", title: "Remove group", onclick: () => { removeChild(parent, g); renderEditor(); } }, icon("x")) : null);
   const body = g.children.map((c) => c.type === "group" ? renderGroup(c, g) : renderCmp(c, g));
   return h("div", { class: "group " + g.mode }, head, body);
 }
@@ -413,7 +547,7 @@ function renderCmp(c, parent) {
     renderOperand(c, "left"),
     h("span", { class: "op" }, select(OPS, c.op, (v) => { c.op = v; updatePreview(); }, "Operator")),
     renderOperand(c, "right"),
-    h("button", { class: "btn small danger del", type: "button", "aria-label": "Remove condition", onclick: () => { removeChild(parent, c); renderEditor(); } }, "✕"));
+    h("button", { class: "btn small icon danger del", type: "button", "aria-label": "Remove condition", title: "Remove condition", onclick: () => { removeChild(parent, c); renderEditor(); } }, icon("x")));
 }
 
 function removeChild(parent, child) {
@@ -430,9 +564,7 @@ function renderOperand(c, side) {
   }, `${side} operand type`);
   const box = h("div", { class: "operand" }, kindSel);
   if (o.kind === "value") {
-    const inp = textInput(o.value, (v) => { o.value = v; updatePreview(); }, { inputmode: "decimal", placeholder: "1.085", "aria-label": "Value", size: 8 });
-    inp.style.width = "90px";
-    box.append(inp);
+    box.append(textInput(o.value, (v) => { o.value = v; updatePreview(); }, { class: "value", inputmode: "decimal", placeholder: "1.0850", "aria-label": "Value" }));
   } else if (o.kind === "field") {
     box.append(textInput(o.path, (v) => { o.path = v; updatePreview(); },
       { class: "field-path", placeholder: "earnings.earnings.0.surprise_prc", "aria-label": "Field path" }));
@@ -451,7 +583,6 @@ function appendIndicatorControls(box, o) {
   if (spec && spec.period !== null) {
     const p = h("input", { type: "number", min: "1", max: "1000", step: "1", placeholder: String(spec.period), "aria-label": "Period", title: "Period (default " + spec.period + ")" });
     p.value = o.period;
-    p.style.width = "70px";
     p.addEventListener("input", () => { o.period = p.value; updatePreview(); });
     box.append(p);
   }
@@ -470,10 +601,14 @@ function autoName() {
 function updatePreview() {
   const kind = nodeKind(state.root);
   const sym = state.symbols.length ? state.symbols.join(", ") : "(add symbols)";
-  $("preview").replaceChildren(
-    h("b", {}, sym + ": "), describeNode(state.root),
-    h("span", { class: "kind " + kind, title: kind === "stream" ? "Checked on every tick" : "Checked once per daily candle" }, kind));
+  $("preview").replaceChildren(h("b", {}, sym), " fires when ", describeNode(state.root));
+  $("ticketkind").replaceChildren(kindTag(kind));
   $("rname").placeholder = autoName().slice(0, 80);
+}
+
+function kindTag(kind) {
+  return h("span", { class: "kind " + kind, title: kind === "stream" ? "Checked on every tick" : "Checked once per daily candle" },
+    kind === "stream" ? "Stream · every tick" : "Daily · per candle");
 }
 
 function renderChips() {
@@ -482,7 +617,7 @@ function renderChips() {
   const input = $("symin");
   for (const s of state.symbols) {
     box.insertBefore(h("span", { class: "chip" }, s,
-      h("button", { type: "button", "aria-label": "Remove " + s, onclick: () => { state.symbols = state.symbols.filter((x) => x !== s); renderChips(); input.focus(); } }, "×")), input);
+      h("button", { type: "button", "aria-label": "Remove " + s, onclick: () => { state.symbols = state.symbols.filter((x) => x !== s); renderChips(); input.focus(); } }, icon("x"))), input);
   }
   updatePreview();
 }
@@ -495,13 +630,141 @@ function addSymbols(text) {
   renderChips();
 }
 
+/* ---------- symbol suggestions ---------- */
+
+// Shown instantly while the search runs (and when it is unavailable).
+const POPULAR = [
+  ["EUR/USD", "Euro / US Dollar", "Forex"], ["GBP/USD", "British Pound / US Dollar", "Forex"],
+  ["USD/JPY", "US Dollar / Japanese Yen", "Forex"], ["AUD/USD", "Australian Dollar / US Dollar", "Forex"],
+  ["USD/CAD", "US Dollar / Canadian Dollar", "Forex"], ["XAU/USD", "Gold Spot / US Dollar", "Commodity"],
+  ["BTC/USD", "Bitcoin / US Dollar", "Crypto"], ["ETH/USD", "Ethereum / US Dollar", "Crypto"],
+  ["SOL/USD", "Solana / US Dollar", "Crypto"], ["AAPL", "Apple Inc", "NASDAQ"], ["MSFT", "Microsoft Corp", "NASDAQ"],
+  ["NVDA", "NVIDIA Corp", "NASDAQ"], ["AMZN", "Amazon.com Inc", "NASDAQ"], ["TSLA", "Tesla Inc", "NASDAQ"],
+  ["META", "Meta Platforms Inc", "NASDAQ"], ["GOOGL", "Alphabet Inc", "NASDAQ"], ["SPY", "SPDR S&P 500 ETF", "NYSE Arca"],
+  ["QQQ", "Invesco QQQ Trust", "NASDAQ"],
+].map(([symbol, name, exchange]) => ({ symbol, name, exchange }));
+
+const suggest = { items: [], active: -1, query: "", timer: null, seq: 0, cache: new Map() };
+
+function localMatches(q) {
+  const Q = q.toUpperCase();
+  return POPULAR.filter((p) => p.symbol.startsWith(Q) || p.symbol.replace("/", "").startsWith(Q.replace("/", "")) || p.name.toUpperCase().includes(Q));
+}
+
+function mergeSuggestions(...lists) {
+  const seen = new Set(state.symbols);
+  const out = [];
+  for (const it of lists.flat()) {
+    if (seen.has(it.symbol)) continue;
+    seen.add(it.symbol);
+    out.push(it);
+  }
+  return out.slice(0, 8);
+}
+
+function highlight(sym, q) {
+  const i = sym.toUpperCase().indexOf(q.toUpperCase());
+  if (!q || i < 0) return [sym];
+  return [sym.slice(0, i), h("mark", {}, sym.slice(i, i + q.length)), sym.slice(i + q.length)];
+}
+
+function renderSuggest(note) {
+  const list = $("symlist");
+  const input = $("symin");
+  if (!suggest.items.length && !note) { closeSuggest(); return; }
+  list.replaceChildren(...suggest.items.map((it, i) => h("li", {
+    id: "sym-opt-" + i, role: "option", "aria-selected": String(i === suggest.active),
+    onmousedown: (e) => { e.preventDefault(); pickSuggestion(i); },
+    onmousemove: () => { if (suggest.active !== i) { suggest.active = i; renderSuggest(); } },
+  }, h("span", { class: "s-sym" }, highlight(it.symbol, suggest.query)),
+     h("span", { class: "s-name" }, it.name || ""),
+     h("span", { class: "s-meta" }, it.exchange || ""))),
+    ...(note ? [h("li", { class: "s-note", role: "presentation" }, note)] : []));
+  list.hidden = false;
+  input.setAttribute("aria-expanded", "true");
+  if (suggest.active >= 0) input.setAttribute("aria-activedescendant", "sym-opt-" + suggest.active);
+  else input.removeAttribute("aria-activedescendant");
+  const act = list.querySelector('[aria-selected="true"]');
+  if (act) act.scrollIntoView({ block: "nearest" });
+}
+
+function closeSuggest() {
+  clearTimeout(suggest.timer);
+  suggest.seq++;
+  suggest.items = [];
+  suggest.active = -1;
+  $("symlist").hidden = true;
+  $("symin").setAttribute("aria-expanded", "false");
+  $("symin").removeAttribute("aria-activedescendant");
+}
+
+function pickSuggestion(i) {
+  const it = suggest.items[i];
+  if (!it) return;
+  addSymbols(it.symbol);
+  closeSuggest();
+  $("symin").focus();
+}
+
+async function fetchSuggestions(q, seq) {
+  const key = q.toUpperCase();
+  try {
+    let found = suggest.cache.get(key);
+    if (!found) {
+      const data = await api("GET", "/symbols/search?q=" + encodeURIComponent(q));
+      found = (data && data.symbols) || [];
+      suggest.cache.set(key, found);
+    }
+    if (seq !== suggest.seq) return;
+    const prev = suggest.items[suggest.active];
+    const exact = found.filter((x) => x.symbol === key);
+    suggest.items = mergeSuggestions(exact, localMatches(q), found);
+    suggest.active = prev ? suggest.items.findIndex((x) => x.symbol === prev.symbol) : -1;
+    renderSuggest(suggest.items.length ? null : `No symbols match “${q}”. Press Enter to add it as typed.`);
+  } catch (e) {
+    if (seq !== suggest.seq) return;
+    renderSuggest(suggest.items.length ? null : "Symbol search unavailable: " + e.message);
+  }
+}
+
+function onSymbolTyping() {
+  const q = $("symin").value.trim();
+  clearTimeout(suggest.timer);
+  const seq = ++suggest.seq;
+  suggest.query = q;
+  suggest.active = -1;
+  if (!q) { closeSuggest(); return; }
+  suggest.items = mergeSuggestions(localMatches(q));
+  renderSuggest(suggest.items.length ? null : "Searching…");
+  suggest.timer = setTimeout(() => fetchSuggestions(q, seq), 180);
+}
+
 function initSymbolInput() {
   const input = $("symin");
+  input.addEventListener("input", () => {
+    // Pasting or typing "A, B" adds the finished symbols and keeps searching on the rest.
+    if (/[,;]/.test(input.value)) {
+      const parts = input.value.split(/[,;]+/);
+      const rest = parts.pop();
+      addSymbols(parts.join(","));
+      input.value = rest;
+    }
+    onSymbolTyping();
+  });
   input.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" || e.key === ",") { e.preventDefault(); addSymbols(input.value); }
+    const open = !$("symlist").hidden && suggest.items.length;
+    if (e.key === "ArrowDown" && open) { e.preventDefault(); suggest.active = (suggest.active + 1) % suggest.items.length; renderSuggest(); }
+    else if (e.key === "ArrowUp" && open) { e.preventDefault(); suggest.active = suggest.active <= 0 ? suggest.items.length - 1 : suggest.active - 1; renderSuggest(); }
+    else if (e.key === "Escape" && !$("symlist").hidden) { e.preventDefault(); closeSuggest(); }
+    else if (e.key === "Enter" || e.key === "Tab" && open && suggest.active >= 0) {
+      if (open && suggest.active >= 0) { e.preventDefault(); pickSuggestion(suggest.active); return; }
+      // A typed name ("apple inc") is not a symbol: take the top match instead.
+      if (e.key === "Enter" && open && /\s/.test(input.value.trim())) { e.preventDefault(); pickSuggestion(0); return; }
+      if (e.key === "Enter") { e.preventDefault(); addSymbols(input.value); closeSuggest(); }
+    }
     else if (e.key === "Backspace" && !input.value && state.symbols.length) { state.symbols.pop(); renderChips(); }
   });
-  input.addEventListener("blur", () => addSymbols(input.value));
+  input.addEventListener("blur", () => { closeSuggest(); if (!/\s/.test(input.value.trim())) addSymbols(input.value); });
   $("chips").addEventListener("click", () => input.focus());
 }
 
@@ -589,7 +852,7 @@ async function createRule() {
   btn.disabled = true;
   try {
     const res = await api("POST", userPath() + "/rules", body);
-    $("createhint").textContent = "Created " + res.rule_id;
+    $("createhint").textContent = "Armed " + res.rule_id;
     setTimeout(() => { $("createhint").textContent = ""; }, 4000);
     $("rname").value = "";
     if (state.jsonMode) $("json").value = JSON.stringify(currentRuleJSON(), null, 2);
@@ -654,32 +917,46 @@ function ruleName(id) {
 function renderRules() {
   const n = state.rules.length;
   $("rulecount").textContent = n;
-  $("rulecount").classList.toggle("zero", n === 0);
   const box = $("rules");
-  if (!n) {
-    box.replaceChildren(h("div", { class: "empty" }, "No rules yet. Pick a quick start above and create your first one."));
+  const voided = state.voided.filter((v) => !state.rules.some((r) => r.rule_id === v.rule_id));
+  if (!n && !voided.length) {
+    box.replaceChildren(h("div", { class: "empty" }, h("b", {}, "No armed rules."), "Pick a quick start on the ticket above, add a symbol, and arm it."));
     return;
   }
-  box.replaceChildren(...state.rules.slice().reverse().map(renderRule));
+  box.replaceChildren(...state.rules.slice().reverse().map(renderRule), ...voided.map(renderVoid));
+}
+
+function ruleMeta(r) {
+  return h("div", { class: "rule-meta" },
+    h("span", { class: "syms" }, (r.symbols || []).map((s) => h("span", { class: "sym" }, s))),
+    r.created_at ? h("span", { title: localTime(r.created_at) }, "armed ", ago(r.created_at)) : null,
+    h("span", { class: "num", title: "Rule id" }, r.rule_id));
 }
 
 function renderRule(r) {
-  const kind = r.kind || "stream";
   const result = h("div", { class: "bt", hidden: true });
-  const top = h("div", { class: "rule-top" },
-    h("span", { class: "rule-name" }, r.name),
-    h("span", { class: "kind " + kind }, kind));
-  const actions = h("div", { class: "rule-meta" },
-    h("span", {}, (r.symbols || []).map((s) => h("span", { class: "sym" }, s))),
-    r.created_at ? h("span", { title: localTime(r.created_at) }, "created ", ago(r.created_at)) : null,
-    h("span", { style: "flex:1" }));
+  const actions = h("div", { class: "rule-actions" });
   if (isBacktestable(r.condition)) {
-    const bt = h("button", { class: "btn small", type: "button" }, "Backtest 30d");
+    const bt = h("button", { class: "btn small quiet", type: "button" }, "Backtest 30d");
     bt.addEventListener("click", () => runBacktest(r, bt, result));
     actions.append(bt);
   }
   actions.append(deleteButton(r));
-  return h("div", { class: "rule" }, top, h("div", { class: "rule-cond" }, describeCondition(r.condition)), actions, result);
+  return h("div", { class: "rule" },
+    h("div", { class: "rule-name" }, r.name, kindTag(r.kind || "stream")),
+    actions,
+    h("div", { class: "rule-cond" }, describeCondition(r.condition)),
+    ruleMeta(r),
+    result);
+}
+
+// A rule deleted this session stays on the sheet, struck through, until reload.
+function renderVoid(r) {
+  return h("div", { class: "rule void" },
+    h("div", { class: "rule-name" }, r.name),
+    h("div", { class: "rule-actions" }, h("span", { class: "stamp" }, "Void")),
+    h("div", { class: "rule-cond" }, describeCondition(r.condition)),
+    ruleMeta(r));
 }
 
 // Two-step delete: first click arms the button, second click (within 4 s) deletes.
@@ -689,14 +966,17 @@ function deleteButton(r) {
   btn.addEventListener("click", async () => {
     if (!btn.classList.contains("armed")) {
       btn.classList.add("armed");
-      btn.textContent = "Confirm delete?";
+      btn.textContent = "Confirm delete";
       timer = setTimeout(() => { btn.classList.remove("armed"); btn.textContent = "Delete"; }, 4000);
       return;
     }
     clearTimeout(timer);
     btn.disabled = true;
-    try { await api("DELETE", `${userPath()}/rules/${encodeURIComponent(r.rule_id)}`); await loadRules(); }
-    catch (e) { btn.disabled = false; btn.textContent = "Delete failed: " + e.message; }
+    try {
+      await api("DELETE", `${userPath()}/rules/${encodeURIComponent(r.rule_id)}`);
+      state.voided.unshift(r);
+      await loadRules();
+    } catch (e) { btn.disabled = false; btn.classList.remove("armed"); btn.textContent = "Delete failed: " + e.message; }
   });
   return btn;
 }
@@ -705,39 +985,54 @@ async function runBacktest(r, btn, out) {
   btn.disabled = true;
   btn.textContent = "Running…";
   out.hidden = false;
-  out.replaceChildren("Backtesting last 30 days…");
+  out.replaceChildren(h("p", { class: "hint" }, "Replaying the last 30 daily candles…"));
   try {
     const data = await api("GET", `${userPath()}/rules/${encodeURIComponent(r.rule_id)}/backtest?days=30`);
     const hits = (data && data.alerts) || [];
-    if (!hits.length) { out.replaceChildren("Would not have fired in the last 30 trading days."); return; }
-    out.replaceChildren(h("div", { class: "hint" }, `Would have fired ${hits.length} time${hits.length === 1 ? "" : "s"}:`),
-      h("table", {}, hits.map((a) => h("tr", {}, h("td", {}, a.triggered_at), h("td", {}, h("span", { class: "sym" }, a.symbol)), h("td", {}, valueChips(a.values))))));
+    if (!hits.length) { out.replaceChildren(h("p", {}, "Would not have fired in the last 30 trading days.")); return; }
+    out.replaceChildren(h("div", { class: "bt-head" }, `Would have fired ${hits.length} time${hits.length === 1 ? "" : "s"} in 30 days`),
+      h("div", { class: "bt-body" }, h("table", {}, hits.map((a) => h("tr", {},
+        h("td", { class: "num" }, String(a.triggered_at).slice(0, 10)),
+        h("td", {}, h("span", { class: "sym" }, a.symbol)),
+        h("td", {}, valueChips(a.values)))))));
   } catch (e) {
-    out.replaceChildren(h("div", { class: "error" }, e.message));
+    out.replaceChildren(h("div", { class: "error", style: "margin:8px" }, e.message));
   } finally {
     btn.disabled = false;
     btn.textContent = "Backtest 30d";
   }
 }
 
-/* ---------- alerts feed ---------- */
+/* ---------- confirmations ledger ---------- */
 
 function valueChips(values) {
-  return h("span", { class: "vals" }, Object.entries(values || {}).map(([k, v]) => h("span", { class: "val" }, `${k} ${fmtNum(v)}`)));
+  return h("span", { class: "vals" }, Object.entries(values || {}).map(([k, v]) => h("span", { class: "val" }, k + " ", h("b", {}, fmtNum(v)))));
 }
 
 function renderAlerts(freshIds = new Set()) {
-  const list = [...state.alerts.values()].sort((a, b) => (a.detected_at < b.detected_at ? 1 : a.detected_at > b.detected_at ? -1 : 0));
+  // Serial numbers count up in detection order; newest is listed first.
+  const asc = [...state.alerts.values()].sort((a, b) => (a.detected_at < b.detected_at ? -1 : a.detected_at > b.detected_at ? 1 : 0));
+  const serial = new Map(asc.map((a, i) => [a.alert_id, String(i + 1).padStart(6, "0")]));
+  const list = asc.reverse();
   $("alertcount").textContent = list.length;
-  $("alertcount").classList.toggle("zero", list.length === 0);
   if (!list.length) {
-    $("alerts").replaceChildren(h("div", { class: "empty" }, "Nothing has fired yet. Alerts show up here within seconds."));
+    $("alerts").replaceChildren(h("tr", {}, h("td", { colspan: "3", class: "empty" },
+      h("b", {}, "Nothing has fired yet."), "Confirmations land here within seconds of a rule firing.")));
     return;
   }
-  $("alerts").replaceChildren(...list.slice(0, 200).map((a) => h("div", { class: "alert" + (freshIds.has(a.alert_id) ? " new" : "") },
-    h("div", { class: "alert-top" }, h("b", {}, ruleName(a.rule_id)), h("span", { class: "sym" }, a.symbol), ago(a.detected_at)),
-    h("div", { class: "when" }, "triggered ", localTime(a.triggered_at), " · detected ", localTime(a.detected_at)),
-    valueChips(a.values))));
+  $("alerts").replaceChildren(...list.slice(0, 200).map((a) => {
+    const fresh = freshIds.has(a.alert_id);
+    const stamped = state.stamped.has(a.alert_id);
+    return h("tr", { class: [stamped ? "stamped" : "", fresh ? "fresh" : ""].join(" ").trim() || null },
+      h("td", { class: "no" }, serial.get(a.alert_id)),
+      h("td", {},
+        h("div", { class: "rname" }, ruleName(a.rule_id)),
+        h("div", { class: "rsub" }, h("span", { class: "sym" }, a.symbol),
+          stamped ? h("span", { class: "stamp" + (fresh ? " thump" : "") }, "Fired") : null),
+        valueChips(a.values)),
+      h("td", { class: "when", title: "triggered " + localTime(a.triggered_at) + " · detected " + localTime(a.detected_at) },
+        localTime(a.triggered_at), h("small", {}, "detected ", ago(a.detected_at))));
+  }));
 }
 
 async function pollAlerts() {
@@ -749,7 +1044,7 @@ async function pollAlerts() {
     setStatus(true, "live");
     const fresh = new Set();
     for (const a of (data && data.alerts) || []) {
-      if (!state.alerts.has(a.alert_id)) { state.alerts.set(a.alert_id, a); if (!state.firstLoad) fresh.add(a.alert_id); }
+      if (!state.alerts.has(a.alert_id)) { state.alerts.set(a.alert_id, a); if (!state.firstLoad) { fresh.add(a.alert_id); state.stamped.add(a.alert_id); } }
       if (!state.since || a.detected_at > state.since) state.since = a.detected_at;
     }
     if (fresh.size || state.firstLoad) renderAlerts(fresh);
@@ -773,6 +1068,8 @@ function switchUser(name) {
   state.epoch++;
   state.rules = [];
   state.alerts = new Map();
+  state.stamped = new Set();
+  state.voided = [];
   state.since = null;
   state.firstLoad = true;
   renderRules();
