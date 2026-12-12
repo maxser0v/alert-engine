@@ -4,6 +4,7 @@ A Go alert engine on Twelve Data. Traders (and AI agents) describe events as rul
 watches the live stream and daily data and records each firing exactly once, including across
 `kill -9`.
 
+- Live: https://alert.141.147.49.6.sslip.io
 - UI: `GET /` · machine-readable API: `GET /openapi.json` · health: `GET /healthz`
 
 ## Run
@@ -23,7 +24,7 @@ Checks: `go test -race ./...`, `gofmt -l .`, `golangci-lint run`, public evals:
 ## Levels
 
 All nine levels are implemented. Each one was checked against the real Twelve Data API on 2026-12-12.
-Public evals scored 15/15 for levels 1–3.
+Public evals against the live URL: 25/25 for the levels the run covers (1 and 2); all 38 checks pass.
 
 - **1. Daily data.** Rules on price and indicators over daily candles, `all`/`any` nested to any depth,
   `backtest?days=N`. Only closed candles count. Daily indicator values come from the API, so they
