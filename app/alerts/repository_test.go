@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -21,16 +20,13 @@ type testRepo struct {
 	stop func()
 }
 
-func startRepo(t *testing.T, path string, opts ...func(*Repository)) *testRepo {
+func startRepo(t *testing.T, path string) *testRepo {
 	t.Helper()
 	db, err := sqlite.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	repo := NewRepository(db)
-	for _, opt := range opts {
-		opt(repo)
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { repo.Start(ctx); close(done) }()
@@ -285,44 +281,5 @@ func TestThroughput(t *testing.T) {
 	}
 	if !raceEnabled && rate < 10000 {
 		t.Errorf("throughput %.0f changes/s, want >= 10000", rate)
-	}
-}
-
-func TestCheckpointerTruncatesLargeWALAndDataSurvives(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "a.db")
-	repo := startRepo(t, path, func(r *Repository) {
-		r.checkpointEvery = 20 * time.Millisecond
-		r.walLimit = 32 << 10
-	})
-	var autocheckpoint int
-	if err := repo.db.QueryRow("PRAGMA wal_autocheckpoint").Scan(&autocheckpoint); err != nil || autocheckpoint != 0 {
-		t.Fatalf("wal_autocheckpoint = %d, err %v; want 0", autocheckpoint, err)
-	}
-	repo.addRule(t, "r1", "u1")
-	for i := 0; i < 3000; i++ {
-		repo.Enqueue(Change{Alert: testAlert("r1", "AAPL", time.Unix(int64(i), 0))})
-		if i%500 == 0 {
-			repo.barrier(t) // several commits, not one big one
-		}
-	}
-	repo.barrier(t)
-
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		info, err := os.Stat(path + "-wal")
-		if err == nil && info.Size() == 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("WAL not truncated: size %v, err %v", info, err)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-
-	repo.stop()
-	reopened := startRepo(t, path)
-	got, err := reopened.List(context.Background(), "u1", time.Time{})
-	if err != nil || len(got) != 3000 {
-		t.Fatalf("after reopen: %d alerts, err %v; want 3000", len(got), err)
 	}
 }

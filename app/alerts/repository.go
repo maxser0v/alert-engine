@@ -19,10 +19,6 @@ import (
 const (
 	queueSize    = 65536
 	maxBatchSize = 5000
-
-	checkpointEvery = time.Second
-	walLimitBytes   = 64 << 20 // above this the checkpointer truncates the WAL
-	warnEvery       = time.Minute
 )
 
 // errStopped is returned to Barrier callers once the writer has finished.
@@ -43,10 +39,6 @@ type Repository struct {
 	log     *slog.Logger
 	queue   chan queued
 	stopped chan struct{} // closed when Start has returned
-
-	// Checkpointer settings; tests shrink them.
-	checkpointEvery time.Duration
-	walLimit        int64
 }
 
 // NewRepository returns an alerts repository on db.
@@ -56,31 +48,17 @@ func NewRepository(db *sql.DB) *Repository {
 		log:     slog.Default().With("component", "alerts"),
 		queue:   make(chan queued, queueSize),
 		stopped: make(chan struct{}),
-
-		checkpointEvery: checkpointEvery,
-		walLimit:        walLimitBytes,
 	}
 }
 
 // Start runs the group-commit writer until ctx is done, then commits what is
 // still queued and returns. It blocks: call it in its own goroutine.
-// It also runs the WAL checkpointer, because sqlite.Open turns automatic
-// checkpoints off.
 func (r *Repository) Start(ctx context.Context) {
 	defer close(r.stopped)
-	checkpointerDone := make(chan struct{})
-	go func() {
-		defer close(checkpointerDone)
-		r.runCheckpointer(ctx)
-	}()
 	for {
 		select {
 		case <-ctx.Done():
 			r.flushRemaining()
-			<-checkpointerDone
-			if err := r.checkpoint("TRUNCATE"); err != nil { // leave a small WAL behind on clean exit
-				r.log.Warn("final wal checkpoint failed", "err", err)
-			}
 			return
 		case first := <-r.queue:
 			r.commit(r.collect(first))
@@ -378,54 +356,4 @@ func (r *Repository) LoadSymbolStates(ctx context.Context) (map[string]json.RawM
 		out[symbol] = json.RawMessage(data)
 	}
 	return out, rows.Err()
-}
-
-// runCheckpointer moves WAL pages into the main database file every second.
-// PASSIVE never blocks writers. If the WAL has grown past walLimit anyway
-// (long readers can hold a passive checkpoint back), it truncates it once.
-func (r *Repository) runCheckpointer(ctx context.Context) {
-	ticker := time.NewTicker(r.checkpointEvery)
-	defer ticker.Stop()
-	var lastWarn time.Time
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			walBytes, err := r.passiveCheckpoint(ctx)
-			if err == nil && walBytes > r.walLimit {
-				err = r.checkpoint("TRUNCATE")
-			}
-			if err != nil && ctx.Err() == nil && time.Since(lastWarn) >= warnEvery {
-				lastWarn = time.Now()
-				r.log.Warn("wal checkpoint failed", "err", err)
-			}
-		}
-	}
-}
-
-// passiveCheckpoint runs a PASSIVE checkpoint and returns the WAL size in bytes.
-func (r *Repository) passiveCheckpoint(ctx context.Context) (int64, error) {
-	var busy, logFrames, checkpointed int64
-	err := r.db.QueryRowContext(ctx, "PRAGMA wal_checkpoint(PASSIVE)").Scan(&busy, &logFrames, &checkpointed)
-	if err != nil {
-		return 0, err
-	}
-	var pageSize int64
-	if err := r.db.QueryRowContext(ctx, "PRAGMA page_size").Scan(&pageSize); err != nil {
-		return 0, err
-	}
-	return logFrames * pageSize, nil
-}
-
-// checkpoint runs a blocking checkpoint mode such as TRUNCATE. Callers log the error.
-func (r *Repository) checkpoint(mode string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	var busy, logFrames, checkpointed int64
-	err := r.db.QueryRowContext(ctx, "PRAGMA wal_checkpoint("+mode+")").Scan(&busy, &logFrames, &checkpointed)
-	if err == nil && busy != 0 {
-		err = errors.New("checkpoint blocked by a reader or writer")
-	}
-	return err
 }
