@@ -266,3 +266,24 @@ func TestStreamTracksRefusedSymbols(t *testing.T) {
 		t.Fatalf("refused after unsubscribe %q", got)
 	}
 }
+
+func TestStreamRetriesRefusedSymbols(t *testing.T) {
+	srv := newWSServer(t, func(n int, c *websocket.Conn, ctx context.Context) bool {
+		msg := `{"event":"subscribe-status","status":"error","success":[],"fails":[{"symbol":"EUR/USD","message":"no credits"}]}`
+		return c.Write(ctx, websocket.MessageText, []byte(msg)) == nil
+	})
+	st := NewStream(secretKey, srv.url(), func(Tick) {}, nil)
+	st.retryEvery = 50 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { _ = st.Run(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+	st.SetSymbols([]string{"EUR/USD"})
+	if m := srv.next(t); m.Action != "subscribe" {
+		t.Fatalf("first message %+v", m)
+	}
+	// Refused; without a reconnect the client must ask again by itself.
+	if m := srv.next(t); m.Action != "subscribe" || m.Params.Symbols != "EUR/USD" {
+		t.Fatalf("retry message %+v", m)
+	}
+}

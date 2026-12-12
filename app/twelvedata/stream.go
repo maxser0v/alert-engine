@@ -41,6 +41,7 @@ type Stream struct {
 	minBackoff  time.Duration
 	maxBackoff  time.Duration
 	idleTimeout time.Duration
+	retryEvery  time.Duration // how often refused symbols are asked for again
 
 	writeMu sync.Mutex // serialises writes; always taken before releasing mu
 
@@ -64,7 +65,8 @@ func NewStream(apiKey, url string, onTick func(Tick), logger *slog.Logger) *Stre
 	return &Stream{
 		apiKey: apiKey, url: url, onTick: onTick, logger: logger,
 		minBackoff: 500 * time.Millisecond, maxBackoff: 5 * time.Second, idleTimeout: 30 * time.Second,
-		desired: map[string]struct{}{}, refused: map[string]struct{}{}, wake: make(chan struct{}, 1),
+		retryEvery: 30 * time.Second,
+		desired:    map[string]struct{}{}, refused: map[string]struct{}{}, wake: make(chan struct{}, 1),
 	}
 }
 
@@ -220,6 +222,8 @@ func (s *Stream) readLoop(ctx context.Context, conn *websocket.Conn) (gotData bo
 func (s *Stream) heartbeat(ctx context.Context, conn *websocket.Conn, stop context.CancelFunc) {
 	t := time.NewTicker(heartbeatEvery)
 	defer t.Stop()
+	retry := time.NewTicker(s.retryEvery)
+	defer retry.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -232,7 +236,30 @@ func (s *Stream) heartbeat(ctx context.Context, conn *websocket.Conn, stop conte
 				stop()
 				return
 			}
+		case <-retry.C:
+			s.retryRefused(conn)
 		}
+	}
+}
+
+// retryRefused asks again for symbols the server refused that are still
+// wanted. Slots free up when another connection on the same key goes away,
+// e.g. the old process after a kill -9 and restart, and without this the
+// refused symbols would only come back on the next reconnect.
+func (s *Stream) retryRefused(conn *websocket.Conn) {
+	s.mu.Lock()
+	var again []string
+	for sym := range s.refused {
+		if _, ok := s.desired[sym]; ok {
+			again = append(again, sym)
+		}
+	}
+	s.writeMu.Lock()
+	s.mu.Unlock()
+	defer s.writeMu.Unlock()
+	if len(again) > 0 {
+		s.logger.Info("twelvedata stream retrying refused symbols", "count", len(again))
+		s.send(conn, "subscribe", again)
 	}
 }
 
