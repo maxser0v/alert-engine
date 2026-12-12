@@ -460,6 +460,65 @@
           }
         }
       }
+    },
+    "/symbols/search": {
+      "get": {
+        "summary": "Suggest symbols for a partial symbol or company name",
+        "description": "Backed by Twelve Data /symbol_search (cached 24 h). Returns up to 8 symbols, exact and prefix matches first. 503 when this minute's Twelve Data credits are used up.",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32
+            },
+            "example": "eur/u"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Suggestions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "symbols": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "symbol": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "exchange": {
+                            "type": "string"
+                          },
+                          "type": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing or too long q"
+          },
+          "503": {
+            "description": "Credits used up this minute"
+          }
+        }
+      }
     }
   },
   "components": {

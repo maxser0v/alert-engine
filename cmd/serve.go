@@ -23,6 +23,7 @@ import (
 	"alertengine/app/daily"
 	"alertengine/app/rules"
 	"alertengine/app/stream"
+	"alertengine/app/symbols"
 	"alertengine/app/twelvedata"
 	"alertengine/app/ui"
 	"alertengine/platform/httpx"
@@ -146,6 +147,7 @@ func serve(parent context.Context, cfg serveConfig) error {
 		alerts.NewController(alertRepo),
 		stream.NewController(streamSvc, cfg.evalToken),
 		daily.NewController(dailySvc, rulesSvc),
+		symbols.NewController(market),
 	)
 	server := &http.Server{Addr: cfg.addr, Handler: router, ReadHeaderTimeout: 10 * time.Second}
 	serverErr := make(chan error, 1)
