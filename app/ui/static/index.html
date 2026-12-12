@@ -488,6 +488,7 @@ function describeOperand(o) {
   }
 }
 function describeNode(n, nested = false) {
+  if (n.type === "cmp" && isNewsCmp(n)) return describeOperand(n.left.kind === "news" ? n.left : n.right) + " arrives";
   if (n.type === "cmp") return `${describeOperand(n.left)} ${OP_TEXT[n.op] || n.op} ${describeOperand(n.right)}`;
   if (!n.children.length) return "…";
   const text = n.children.map((c) => describeNode(c, true)).join(n.mode === "all" ? " AND " : " OR ");
@@ -555,7 +556,17 @@ function renderGroup(g, parent) {
   return h("div", { class: "group " + g.mode }, head, body);
 }
 
+// A news comparison is always "news > 0" (fires once per matching item), so it
+// shows only the news operand: no operator, no right-hand value.
+const isNewsCmp = (c) => c.left.kind === "news" || c.right.kind === "news";
+
 function renderCmp(c, parent) {
+  if (isNewsCmp(c)) {
+    return h("div", { class: "cmp" },
+      renderOperand(c, "left"),
+      h("span", { class: "hint" }, "fires once per new item"),
+      h("button", { class: "btn small icon danger del", type: "button", "aria-label": "Remove condition", title: "Remove condition", onclick: () => { removeChild(parent, c); renderEditor(); } }, icon("x")));
+  }
   return h("div", { class: "cmp" },
     renderOperand(c, "left"),
     h("span", { class: "op" }, select(OPS, c.op, (v) => { c.op = v; updatePreview(); }, "Operator")),
@@ -572,7 +583,16 @@ function renderOperand(c, side) {
   const o = c[side];
   const kinds = [["value", "Value"], ["price", "Price"], ["indicator", "Indicator"], ["field", "Field"], ["news", "News"]];
   const kindSel = select(kinds, o.kind, (k) => {
-    c[side] = { value: newValue(), price: newPrice(), indicator: newIndicator(), field: newField(), news: newNews() }[k];
+    if (k === "news") {
+      // News has a fixed shape: news > 0.
+      Object.assign(c, newsRule());
+    } else if (isNewsCmp(c)) {
+      // Leaving news: back to an ordinary "<kind> > value" comparison.
+      Object.assign(c, cmp(newPrice(), "gt", newValue()));
+      c.left = { value: newValue(), price: newPrice(), indicator: newIndicator(), field: newField() }[k];
+    } else {
+      c[side] = { value: newValue(), price: newPrice(), indicator: newIndicator(), field: newField() }[k];
+    }
     renderEditor();
   }, `${side} operand type`);
   const box = h("div", { class: "operand" }, kindSel);
