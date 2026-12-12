@@ -279,6 +279,8 @@ func parseIndicator(path string, body json.RawMessage) (Operand, error) {
 		if !contains(spec.outputs, output) {
 			return nil, fmt.Errorf("%s.output: %q is not an output of %s; use one of %s", path, output, name, strings.Join(spec.outputs, ", "))
 		}
+	} else if output, err = checkDaily(path, name, output, params); err != nil {
+		return nil, err
 	}
 
 	ref := IndicatorRef{Name: name, Interval: interval, Params: params, Output: output}
@@ -374,6 +376,10 @@ func scalar(raw json.RawMessage) (string, error) {
 	var s string
 	if err := json.Unmarshal(raw, &s); err == nil {
 		return s, nil
+	}
+	var b bool
+	if err := json.Unmarshal(raw, &b); err == nil {
+		return strconv.FormatBool(b), nil
 	}
 	var n json.Number
 	dec := json.NewDecoder(bytes.NewReader(raw))
