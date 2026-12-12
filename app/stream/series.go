@@ -139,6 +139,7 @@ type series struct {
 	fetching bool // a fetch (or its retry sleep) is in flight
 	attempt  int  // failed fetches in a row
 	gapTries int  // re-fetches made to fill missing newest bars
+	unsaved  bool // a candle closed (or history merged) since the last save
 }
 
 func newSeries(interval string, dur time.Duration) *series {
@@ -167,6 +168,7 @@ func (s *series) closeOpen() {
 		return // a warm-up merge already holds this candle
 	}
 	s.ring.push(c)
+	s.unsaved = true
 	for _, in := range s.insts {
 		if in.ind != nil {
 			in.ind.Update(c.close)
@@ -202,14 +204,19 @@ type seriesSnapshot struct {
 	Closes    []float64 `json:"closes"`
 }
 
-// snapshot copies the open candle and every closed one.
-func (s *series) snapshot() seriesSnapshot {
+// snapshot copies the open candle and the newest keep closed ones (all when keep <= 0).
+func (s *series) snapshot(keep int) seriesSnapshot {
+	s.unsaved = false
 	n := s.ring.len()
+	skip := 0
+	if keep > 0 && n > keep {
+		skip = n - keep
+	}
 	snap := seriesSnapshot{
 		HasOpen: s.hasOpen, OpenStart: s.openStart, OpenClose: s.openClose,
-		Starts: make([]int64, 0, n), Closes: make([]float64, 0, n),
+		Starts: make([]int64, 0, n-skip), Closes: make([]float64, 0, n-skip),
 	}
-	for i := 0; i < n; i++ {
+	for i := skip; i < n; i++ {
 		c := s.ring.at(i)
 		snap.Starts = append(snap.Starts, c.start)
 		snap.Closes = append(snap.Closes, c.close)

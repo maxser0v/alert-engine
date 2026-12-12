@@ -20,10 +20,11 @@ type fakeStore struct {
 	alerts     []alerts.Alert
 	ruleStates map[string]map[string]condition.State
 	symStates  map[string]json.RawMessage
+	symWrites  map[string]int
 }
 
 func newFakeStore() *fakeStore {
-	return &fakeStore{ruleStates: map[string]map[string]condition.State{}, symStates: map[string]json.RawMessage{}}
+	return &fakeStore{ruleStates: map[string]map[string]condition.State{}, symStates: map[string]json.RawMessage{}, symWrites: map[string]int{}}
 }
 
 func (f *fakeStore) Enqueue(c alerts.Change) {
@@ -41,6 +42,7 @@ func (f *fakeStore) Enqueue(c alerts.Change) {
 		f.ruleStates[rs.RuleID][rs.Symbol] = st
 	}
 	if s := c.Symbol; s != nil {
+		f.symWrites[s.Symbol]++
 		if string(s.Data) == "null" {
 			delete(f.symStates, s.Symbol)
 		} else {

@@ -2,7 +2,6 @@ package stream
 
 import (
 	"encoding/json"
-	"slices"
 	"sort"
 	"time"
 
@@ -81,8 +80,9 @@ type symbolState struct {
 	restored map[string]seriesSnapshot // persisted series not yet attached
 	entries  []*ruleEntry
 
-	dirty   bool // snapshot needed
-	touched bool // scratch flag while a batch runs
+	dirty     bool      // eval symbols: snapshot needed
+	lastSaved time.Time // live symbols: when candles were last saved
+	touched   bool      // scratch flag while a batch runs
 }
 
 func (s *symbolState) Price() (float64, bool) { return s.price, s.hasPrice }
@@ -247,18 +247,21 @@ func (sh *shard) awaitingWarmup(sym *symbolState, r *rules.Rule) bool {
 	return false
 }
 
-// ruleState copies the state so later steps cannot change what was enqueued.
+// ruleState builds the change payload. Prev is shared: the alerts store copies
+// what it keeps when the change is enqueued.
 func ruleState(e *ruleEntry, symbol string) *alerts.RuleState {
 	return &alerts.RuleState{
 		RuleID: e.rule.ID,
 		Symbol: symbol,
-		State:  condition.State{Fired: e.state.Fired, Prev: slices.Clone(e.state.Prev), AsOf: e.state.AsOf},
+		State:  condition.State{Fired: e.state.Fired, Prev: e.state.Prev, AsOf: e.state.AsOf},
 	}
 }
 
 // flush enqueues the symbol snapshot and every rule state that moved.
 func (sh *shard) flush(sym *symbolState) {
-	if sym.dirty {
+	if sym.live {
+		sh.flushLive(sym)
+	} else if sym.dirty {
 		sym.dirty = false
 		sh.enqueueSymbol(sym.name, sym.snapshot())
 	}
@@ -274,18 +277,37 @@ func (sh *shard) enqueueSymbol(name string, data json.RawMessage) {
 	sh.svc.cfg.Alerts.Enqueue(alerts.Change{Symbol: &alerts.SymbolState{Symbol: name, Data: data}})
 }
 
+// flushLive saves a live symbol's candles at most once a minute, and only when
+// one closed since the last save. That keeps writes small, while a restart
+// still finds indicators ready (warm-up then fills the downtime gap).
+func (sh *shard) flushLive(sym *symbolState) {
+	now := sh.svc.cfg.Now()
+	if !sym.lastSaved.IsZero() && now.Sub(sym.lastSaved) < liveSaveEvery {
+		return
+	}
+	for _, ser := range sym.series {
+		if ser.unsaved {
+			sym.lastSaved = now
+			sh.enqueueSymbol(sym.name, sym.snapshot())
+			return
+		}
+	}
+}
+
 // snapshot serialises the symbol. Eval symbols keep every candle, since that
-// is their only history. Live symbols keep just the last tick: warm-up
-// rebuilds the candles from the API, so persisting them is wasted writes.
+// is their only history. Live symbols keep what warm-up needs: warm-up
+// rebuilds the rest from the API.
 func (sym *symbolState) snapshot() json.RawMessage {
 	snap := symbolSnapshot{
 		LastTime: sym.lastTime, LastPrice: sym.price, HasPrice: sym.hasPrice,
+		Series: make(map[string]seriesSnapshot, len(sym.series)),
 	}
-	if !sym.live {
-		snap.Series = make(map[string]seriesSnapshot, len(sym.series))
-		for _, ser := range sym.series {
-			snap.Series[ser.interval] = ser.snapshot()
+	for _, ser := range sym.series {
+		keep := 0
+		if sym.live {
+			keep = ser.warmWant
 		}
+		snap.Series[ser.interval] = ser.snapshot(keep)
 	}
 	data, _ := json.Marshal(snap) // plain numbers and times: cannot fail
 	return data
@@ -483,5 +505,6 @@ func (sh *shard) mergeWarm(sym *symbolState, ser *series, bars []twelvedata.Bar)
 	}
 	ser.ring.reset(merged)
 	ser.rebuildInstances(sh.svc.cfg.Logger)
+	ser.unsaved = true
 	return lastAPI+int64(ser.dur/time.Second) < next
 }

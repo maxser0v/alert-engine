@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
+	"slices"
+	"strconv"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -35,37 +38,103 @@ func (c *Controller) Register(r gin.IRouter) {
 	r.POST("/eval/ticks", c.evalTicks)
 }
 
+// Each tick field is decoded once, by its own type. A field that is absent or
+// null stays unset; one of the wrong type is remembered as invalid so the
+// error can name the tick's index instead of failing the whole body.
 type tickJSON struct {
-	Symbol    json.RawMessage `json:"symbol"`
-	Price     json.RawMessage `json:"price"`
-	Timestamp json.RawMessage `json:"timestamp"`
+	Symbol    symbolField    `json:"symbol"`
+	Price     priceField     `json:"price"`
+	Timestamp timestampField `json:"timestamp"`
+}
+
+type symbolField struct {
+	set   bool
+	valid bool
+	v     string
+}
+
+type priceField struct {
+	set   bool
+	valid bool
+	v     float64
+}
+
+type timestampField struct {
+	set   bool
+	valid bool
+	v     time.Time
+}
+
+// jsonString decodes a JSON string. The common case, no escapes, costs one
+// allocation; json.Unmarshal handles the rest.
+func jsonString(b []byte) (string, bool) {
+	b = bytes.TrimSpace(b)
+	if len(b) < 2 || b[0] != '"' || b[len(b)-1] != '"' {
+		return "", false
+	}
+	inner := b[1 : len(b)-1]
+	if bytes.ContainsAny(inner, "\\\"") || slices.ContainsFunc(inner, func(c byte) bool { return c < 0x20 }) {
+		var s string
+		return s, json.Unmarshal(b, &s) == nil
+	}
+	return string(inner), true
+}
+
+func isNull(b []byte) bool { return string(bytes.TrimSpace(b)) == "null" }
+
+func (f *symbolField) UnmarshalJSON(b []byte) error {
+	if isNull(b) {
+		return nil
+	}
+	f.set = true
+	f.v, f.valid = jsonString(b)
+	f.valid = f.valid && f.v != ""
+	return nil
+}
+
+func (f *priceField) UnmarshalJSON(b []byte) error {
+	if isNull(b) {
+		return nil
+	}
+	f.set = true
+	v, err := strconv.ParseFloat(string(b), 64)
+	f.v, f.valid = v, err == nil && !math.IsNaN(v) && !math.IsInf(v, 0)
+	return nil
+}
+
+// UnmarshalJSON accepts an RFC 3339 string, or unix seconds / milliseconds.
+func (f *timestampField) UnmarshalJSON(b []byte) error {
+	if isNull(b) {
+		return nil
+	}
+	f.set = true
+	b = bytes.TrimSpace(b)
+	if len(b) > 0 && b[0] == '"' {
+		s, ok := jsonString(b)
+		if !ok {
+			return nil
+		}
+		ts, err := time.Parse(time.RFC3339Nano, s)
+		f.v, f.valid = ts.UTC(), err == nil
+		return nil
+	}
+	n, err := strconv.ParseFloat(string(b), 64)
+	if err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
+		return nil
+	}
+	if math.Abs(n) >= 1e11 { // too large for seconds: milliseconds
+		n /= 1000
+	}
+	whole, frac := math.Modf(n)
+	f.v, f.valid = time.Unix(int64(whole), int64(math.Round(frac*1e9))).UTC(), true
+	return nil
 }
 
 func (c *Controller) evalTicks(g *gin.Context) {
-	var body struct {
-		Ticks []tickJSON `json:"ticks"`
-	}
-	dec := json.NewDecoder(http.MaxBytesReader(g.Writer, g.Request.Body, maxBodyBytes))
-	if err := dec.Decode(&body); err != nil {
-		httpx.Error(g, http.StatusBadRequest, fmt.Sprintf(`body must be JSON like {"ticks":[{"symbol":"EVAL:A","price":1.0849,"timestamp":"2026-12-12T15:00:00.120Z"}]}: %v`, err))
+	ticks, status, msg := decodeTicks(http.MaxBytesReader(g.Writer, g.Request.Body, maxBodyBytes))
+	if status != 0 {
+		httpx.Error(g, status, msg)
 		return
-	}
-	if body.Ticks == nil {
-		httpx.Error(g, http.StatusBadRequest, `missing "ticks": an array of {"symbol","price","timestamp"}`)
-		return
-	}
-	if len(body.Ticks) > maxEvalTicks {
-		httpx.Error(g, http.StatusBadRequest, fmt.Sprintf("ticks: %d ticks in one request; send at most %d", len(body.Ticks), maxEvalTicks))
-		return
-	}
-	ticks := make([]Tick, len(body.Ticks))
-	for i, raw := range body.Ticks {
-		t, err := raw.parse()
-		if err != nil {
-			httpx.Error(g, http.StatusBadRequest, fmt.Sprintf("ticks[%d]: %v", i, err))
-			return
-		}
-		ticks[i] = t
 	}
 	if err := c.svc.Eval(g.Request.Context(), ticks); err != nil {
 		var verr *ValidationError
@@ -79,53 +148,46 @@ func (c *Controller) evalTicks(g *gin.Context) {
 	g.JSON(http.StatusOK, gin.H{"accepted": len(ticks)})
 }
 
-func missing(raw json.RawMessage) bool {
-	return len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
-}
-
 func (t tickJSON) parse() (Tick, error) {
-	var out Tick
 	switch {
-	case missing(t.Symbol):
-		return out, errors.New(`missing "symbol"`)
-	case missing(t.Price):
-		return out, errors.New(`missing "price"`)
-	case missing(t.Timestamp):
-		return out, errors.New(`missing "timestamp"`)
+	case !t.Symbol.set:
+		return Tick{}, errors.New(`missing "symbol"`)
+	case !t.Price.set:
+		return Tick{}, errors.New(`missing "price"`)
+	case !t.Timestamp.set:
+		return Tick{}, errors.New(`missing "timestamp"`)
+	case !t.Symbol.valid:
+		return Tick{}, errors.New(`"symbol" must be a non-empty string, e.g. "EVAL:A"`)
+	case !t.Price.valid:
+		return Tick{}, errors.New(`"price" must be a number`)
+	case !t.Timestamp.valid:
+		return Tick{}, errors.New(`"timestamp" must be an RFC 3339 string like "2026-12-12T15:00:00.120Z" (or unix seconds/milliseconds)`)
 	}
-	if err := json.Unmarshal(t.Symbol, &out.Symbol); err != nil || out.Symbol == "" {
-		return out, errors.New(`"symbol" must be a non-empty string, e.g. "EVAL:A"`)
-	}
-	if err := json.Unmarshal(t.Price, &out.Price); err != nil || math.IsNaN(out.Price) || math.IsInf(out.Price, 0) {
-		return out, errors.New(`"price" must be a number`)
-	}
-	ts, err := parseTimestamp(t.Timestamp)
-	if err != nil {
-		return out, err
-	}
-	out.Time = ts
-	return out, nil
+	return Tick{Symbol: t.Symbol.v, Price: t.Price.v, Time: t.Timestamp.v}, nil
 }
 
-// parseTimestamp accepts an RFC 3339 string, or unix seconds / milliseconds.
-func parseTimestamp(raw json.RawMessage) (time.Time, error) {
-	bad := errors.New(`"timestamp" must be an RFC 3339 string like "2026-12-12T15:00:00.120Z" (or unix seconds/milliseconds)`)
-	var s string
-	if err := json.Unmarshal(raw, &s); err == nil {
-		ts, err := time.Parse(time.RFC3339Nano, s)
+// decodeTicks reads the request body. On failure it returns the HTTP status
+// and the message that says what to fix.
+func decodeTicks(r io.Reader) (ticks []Tick, status int, msg string) {
+	var body struct {
+		Ticks []tickJSON `json:"ticks"`
+	}
+	if err := json.NewDecoder(r).Decode(&body); err != nil {
+		return nil, http.StatusBadRequest, fmt.Sprintf(`body must be JSON like {"ticks":[{"symbol":"EVAL:A","price":1.0849,"timestamp":"2026-12-12T15:00:00.120Z"}]}: %v`, err)
+	}
+	if body.Ticks == nil {
+		return nil, http.StatusBadRequest, `missing "ticks": an array of {"symbol","price","timestamp"}`
+	}
+	if len(body.Ticks) > maxEvalTicks {
+		return nil, http.StatusBadRequest, fmt.Sprintf("ticks: %d ticks in one request; send at most %d", len(body.Ticks), maxEvalTicks)
+	}
+	ticks = make([]Tick, len(body.Ticks))
+	for i, raw := range body.Ticks {
+		t, err := raw.parse()
 		if err != nil {
-			return time.Time{}, bad
+			return nil, http.StatusBadRequest, fmt.Sprintf("ticks[%d]: %v", i, err)
 		}
-		return ts.UTC(), nil
+		ticks[i] = t
 	}
-	var n float64
-	if err := json.Unmarshal(raw, &n); err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
-		return time.Time{}, bad
-	}
-	seconds := n
-	if math.Abs(n) >= 1e11 { // too large for seconds: milliseconds
-		seconds = n / 1000
-	}
-	whole, frac := math.Modf(seconds)
-	return time.Unix(int64(whole), int64(math.Round(frac*1e9))).UTC(), nil
+	return ticks, 0, ""
 }

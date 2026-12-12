@@ -30,6 +30,7 @@ const (
 	warmRetryMax    = 5 * time.Minute
 	batchWindow     = 250 * time.Millisecond
 	maxBatchSymbols = 120
+	liveSaveEvery   = time.Minute
 	gapSlack        = 5 * time.Second
 	defaultMaxLive  = 500
 	maxGapTries     = 3

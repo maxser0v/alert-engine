@@ -1,8 +1,10 @@
 package stream
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -39,4 +41,26 @@ func BenchmarkPush(b *testing.B) {
 	}
 	svc.sync()
 	b.ReportMetric(float64(b.N)/time.Since(start).Seconds(), "ticks/s")
+}
+
+// BenchmarkDecodeTicks: the /eval/ticks body decode path, 1000 ticks per body.
+func BenchmarkDecodeTicks(b *testing.B) {
+	var sb strings.Builder
+	sb.WriteString(`{"ticks":[`)
+	for i := 0; i < 1000; i++ {
+		if i > 0 {
+			sb.WriteByte(',')
+		}
+		fmt.Fprintf(&sb, `{"symbol":"EVAL:A","price":1.0849%d,"timestamp":"2026-12-12T15:00:%02d.%03dZ"}`, i, i/1000%60, i%1000)
+	}
+	sb.WriteString(`]}`)
+	body := []byte(sb.String())
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, status, msg := decodeTicks(bytes.NewReader(body)); status != 0 {
+			b.Fatal(msg)
+		}
+	}
+	b.ReportMetric(float64(b.N*1000)/b.Elapsed().Seconds(), "ticks/s")
 }

@@ -463,8 +463,7 @@ func TestSnapshotLoopPersistsPreviousValues(t *testing.T) {
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		states, _ := store.LoadRuleStates(ctx)
-		syms, _ := store.LoadSymbolStates(ctx)
-		if st, ok := states["r1"]["EUR/USD"]; ok && len(st.Prev) == 1 && st.Prev[0].L == 1 && syms["EUR/USD"] != nil {
+		if st, ok := states["r1"]["EUR/USD"]; ok && len(st.Prev) == 1 && st.Prev[0].L == 1 {
 			return
 		}
 		time.Sleep(5 * time.Millisecond)
@@ -554,25 +553,53 @@ func TestLiveSymbolsCapOrderAndWarn(t *testing.T) {
 	}
 }
 
-func TestLiveSnapshotHasNoCandles(t *testing.T) {
+func TestLiveCandlesSavedOncePerMinute(t *testing.T) {
 	store := newFakeStore()
-	svc := newTestService(t, store, nil)
-	svc.RuleAdded(mkRule(t, "r1", "u", []string{"EUR/USD", "EVAL:A"}, cmp(smaOp("1min", 3), "gt", val(0))))
-	svc.Push(tick("EUR/USD", 0, 1.5))
-	mustEval(t, svc, minuteTicks("EVAL:A", 0, 10, 20)...)
-	svc.sync()
-	svc.inspect("EUR/USD", func(sym *symbolState) { sym.dirty = true })
-	svc.shardFor("EUR/USD").in <- msg{kind: msgSnapshot}
-	svc.sync()
-	var live, eval symbolSnapshot
-	store.mu.Lock()
-	liveRaw, evalRaw := store.symStates["EUR/USD"], store.symStates["EVAL:A"]
-	store.mu.Unlock()
-	if err := json.Unmarshal(liveRaw, &live); err != nil || live.LastPrice != 1.5 || len(live.Series) != 0 {
-		t.Fatalf("live snapshot = %s (%v)", liveRaw, err)
+	var mu sync.Mutex
+	clock := t0
+	now := func() time.Time { mu.Lock(); defer mu.Unlock(); return clock }
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	svc := NewService(Config{Shards: 2, Alerts: store, Now: now, SnapshotEvery: time.Hour})
+	if err := svc.Start(ctx); err != nil {
+		t.Fatal(err)
 	}
-	if err := json.Unmarshal(evalRaw, &eval); err != nil || len(eval.Series["1min"].Closes) != 1 {
-		t.Fatalf("eval snapshot = %s (%v)", evalRaw, err)
+	svc.RuleAdded(mkRule(t, "r1", "u", []string{"EUR/USD"}, cmp(priceOp, "gt", smaOp("1min", 3))))
+	flush := func() {
+		svc.shardFor("EUR/USD").in <- msg{kind: msgSnapshot}
+		svc.sync()
+	}
+	writes := func() int { store.mu.Lock(); defer store.mu.Unlock(); return store.symWrites["EUR/USD"] }
+
+	for _, tk := range minuteTicks("EUR/USD", 0, 10, 20, 30, 40) { // minutes 0-2 closed, 3 open
+		svc.Push(tk)
+	}
+	svc.sync()
+	flush()
+	if writes() != 1 {
+		t.Fatalf("writes = %d, want 1 after the first candles closed", writes())
+	}
+	svc.Push(tick("EUR/USD", 4*time.Minute, 50)) // closes minute 3
+	svc.sync()
+	flush()
+	if writes() != 1 {
+		t.Fatalf("writes = %d, want no second save within a minute", writes())
+	}
+	mu.Lock()
+	clock = clock.Add(61 * time.Second)
+	mu.Unlock()
+	flush()
+	flush() // nothing closed since: no extra write
+	if writes() != 2 {
+		t.Fatalf("writes = %d, want 2", writes())
+	}
+
+	// Restart: the saved candles make the indicator ready without any warm-up.
+	second := newTestService(t, store, nil)
+	r := mkRule(t, "r1", "u", []string{"EUR/USD"}, cmp(priceOp, "gt", smaOp("1min", 3)))
+	second.RuleAdded(r)
+	if v, ok := indicatorValue(second, "EUR/USD", r.Cond.Indicators()[0]); !ok || v != 30 {
+		t.Fatalf("sma after restart = %v, %v; want 30 (closes 20, 30, 40)", v, ok)
 	}
 }
 
